@@ -2375,6 +2375,7 @@ config:
     unsupported_deprecated_backend: Das veraltete {$name}-Backend wird in Sveltia CMS <a>nicht unterstützt</a>.
     unsupported_custom_backend: Eigene Backends werden in Sveltia CMS <a>nicht unterstützt</a>.
     unsupported_backend_suggestion: Verwenden Sie stattdessen eines der <a>unterstützten Backends</a>.
+    git_gateway_alternative: Wenn Sie eine Benutzerverwaltung benötigen, verwenden Sie <a>Sveltia CMS Additions</a> mit GitHub.
     missing_repository: Das Repository ist nicht definiert.
     invalid_repository: Das konfigurierte Repository ist ungültig. Es muss im Format „owner/repo“ angegeben werden.
     # Don’t localize `api_root`
@@ -2535,6 +2536,14 @@ config:
     invalid_timezone: 'Ungültige Zeitzone: {$timeZone}. Es muss eine gültige IANA-Zeitzonen-Kennung wie `America/New_York` oder `Asia/Tokyo` sein.'
     # {$prop} is the deprecated option name and {$newProp} is the supported replacement option
     unsupported_deprecated_option: Die veraltete Option `{$prop}` wird in Sveltia CMS nicht unterstützt. Verwenden Sie stattdessen die Option `{$newProp}`.
+    # Options removed in Sveltia CMS 5.0. Don’t localize the option names, their values or the template tags
+    removed_automatic_deployments: 'Die Option `automatic_deployments` des Backends wurde in Sveltia CMS 5.0 entfernt. Verwenden Sie stattdessen die Option `skip_ci`. `automatic_deployments: false` entspricht `skip_ci: true`, und `automatic_deployments: true` entspricht `skip_ci: false`.'
+    removed_save_all_locales: 'Die i18n-Option `save_all_locales` wurde in Sveltia CMS 5.0 entfernt. Verwenden Sie stattdessen die Option `initial_locales`. `save_all_locales: false` entspricht `initial_locales: all`.'
+    removed_omit_default_locale_from_filename: Die i18n-Option `omit_default_locale_from_filename` wurde in Sveltia CMS 5.0 entfernt. Verwenden Sie stattdessen die Option `omit_default_locale_from_file_path`.
+    removed_multiple_folders_i18n_root: Die i18n-Struktur `multiple_folders_i18n_root` wurde in Sveltia CMS 5.0 entfernt. Verwenden Sie stattdessen die Struktur `multiple_root_folders`, die dieselbe Dateistruktur hat.
+    removed_slug_editor_tag: 'Die Slug-Vorlagen-Tags `\{\{fields._slug\}\}` und `\{\{fields._slug | localize\}\}` wurden in Sveltia CMS 5.0 entfernt. Verwenden Sie stattdessen die Slug-Optionen `editable` und `i18n`. `slug: ''\{\{fields._slug\}\}''` entspricht `slug: \{ editable: true \}`, und `slug: ''\{\{fields._slug | localize\}\}''` entspricht `slug: \{ editable: true, i18n: true \}`.'
+    removed_slug_length: Die Option `slug_length` der Sammlung wurde in Sveltia CMS 5.0 entfernt. Verwenden Sie stattdessen die Option `maxlength` in den globalen Optionen von `slug`.
+    removed_yaml_quote: 'Die Option `yaml_quote` der Sammlung wurde in Sveltia CMS 5.0 entfernt. Verwenden Sie stattdessen die Option `quote` in den globalen Optionen von `output.yaml`. `yaml_quote: true` entspricht `quote: double`.'
     # Don’t localize `allow_multiple`, `multiple`, and `false`
     allow_multiple: Die Option `allow_multiple` wird in Sveltia CMS nicht unterstützt. Verwenden Sie stattdessen die Option `multiple`, deren Standardwert `false` ist.
     # Don’t localize `field`, `fields`, and `types`
@@ -2707,6 +2716,8 @@ config:
 
   # Compatibility link appended to unsupported feature messages
   compatibility_link: 'Einzelheiten stehen in den Kompatibilitätshinweisen: {$link}'
+  # Migration guide link appended to the messages about options removed in Sveltia CMS 5.0
+  migration_link: 'Einzelheiten stehen in der Migrationsanleitung: {$link}'
 
   # Console tip shown after config load
   schema_tip: Für eine bessere Entwicklungserfahrung können Sie Ihre Konfigurationsdatei gegen das JSON-Schema von Sveltia CMS prüfen. Einzelheiten unter {$link}.
