@@ -64,8 +64,7 @@ export const buildPathByStructure = ({
       return omitLocale
         ? `${basePath}/${path}.${extension}`
         : `${basePath}/${locale}/${path}.${extension}`;
-    case 'multiple_folders_i18n_root': // deprecated
-    case 'multiple_root_folders': // new name
+    case 'multiple_root_folders':
       return omitLocale
         ? `${basePath}/${path}.${extension}`
         : `${locale}/${basePath}/${path}.${extension}`;
@@ -191,7 +190,7 @@ export const getKeptSubPath = ({ draft, slug, fullPathRegEx }) =>
  * @param {string} args.slug Entry slug.
  * @returns {string} Complete path, including the folder, slug, extension and possibly locale.
  * @see https://decapcms.org/docs/i18n/
- * @see https://sveltiacms.app/en/docs/i18n
+ * @see https://sveltiacms.app/docs/i18n
  */
 export const createEntryPath = ({ draft, locale, slug }) => {
   const { collection, collectionFile, originalEntry, currentValues, isIndexFile } = draft;
@@ -235,7 +234,7 @@ export const createEntryPath = ({ draft, locale, slug }) => {
    * Support entry collection’s subpath.
    * @see https://decapcms.org/docs/collection-folder/#folder-collections-path
    * @see https://decapcms.org/docs/collection-nested/
-   * @see https://sveltiacms.app/en/docs/collections/entries/slugs#file-paths
+   * @see https://sveltiacms.app/docs/collections/entries/slugs#file-paths
    */
   let path = isIndexFile
     ? /** @type {string} */ (getIndexFile(entryCollection)?.name)

@@ -21,6 +21,8 @@ import { createGeneration } from '$lib/services/utils/generation';
  * @property {boolean} loading Whether it’s being loaded.
  * @property {boolean} loaded Whether it has been loaded at least once.
  * @property {string} error Why it couldn’t be loaded, if it couldn’t.
+ * @property {boolean} unreachable Whether the last load failed because the service couldn’t be
+ * reached, in which case a comment couldn’t be sent either.
  * @property {ConversationItem[]} comments Comments, oldest first.
  * @property {boolean} hasMore Whether there are older comments than those loaded.
  * @property {string} [oldestId] ID of the oldest comment loaded under the entry’s own key, which
@@ -94,11 +96,30 @@ const getState = (key) => {
     loading: false,
     loaded: false,
     error: '',
+    unreachable: false,
     comments: [],
     hasMore: false,
   };
 
   return conversations.entries[key];
+};
+
+/**
+ * Keep the items already shown for the comments that haven’t changed, so a conversation loaded
+ * again, e.g. whenever another user changes one of its comments, doesn’t render them all again.
+ * @param {ConversationItem[]} shown Items shown.
+ * @param {ConversationItem[]} items Items loaded.
+ * @returns {ConversationItem[]} Loaded items, with each unchanged one replaced by the one shown.
+ */
+const reuseItems = (shown, items) => {
+  const shownById = new Map(shown.map((item) => [item.id, item]));
+
+  return items.map((item) => {
+    const shownItem = shownById.get(item.id);
+
+    // Compare every field, as the author’s name or the permissions can change without an edit
+    return shownItem && JSON.stringify(shownItem) === JSON.stringify(item) ? shownItem : item;
+  });
 };
 
 /**
@@ -136,9 +157,10 @@ export const loadConversation = async (key, aliasKeys = []) => {
         : items,
       hasMore,
       error: '',
+      unreachable: false,
     };
   } catch (/** @type {any} */ ex) {
-    result = { error: getRequestErrorMessage(ex) };
+    result = { error: getRequestErrorMessage(ex), unreachable: !!ex?.cause?.unreachable };
   }
 
   // A newer load is on its way, or the user has signed out
@@ -146,7 +168,13 @@ export const loadConversation = async (key, aliasKeys = []) => {
     return;
   }
 
-  Object.assign(getState(key), {
+  const state = getState(key);
+
+  if (result.comments) {
+    result.comments = reuseItems(state.comments, result.comments);
+  }
+
+  Object.assign(state, {
     // Missing a change made here since the load started
     ...(sequence.changes === changes ? result : {}),
     loading: false,

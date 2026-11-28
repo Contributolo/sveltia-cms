@@ -1,6 +1,5 @@
 import { fetchAPI } from '$lib/services/backends/git/shared/api';
 import { fetchAPIOrUndefined } from '$lib/services/backends/git/shared/api-optional';
-import { runConcurrently } from '$lib/services/backends/git/shared/concurrency';
 import { createLocalizedError } from '$lib/services/backends/git/shared/errors';
 import { pollUntil } from '$lib/services/backends/git/shared/poll';
 import { PULL_REQUEST_DESCRIPTION } from '$lib/services/backends/git/shared/pull-requests';
@@ -11,6 +10,7 @@ import {
 } from '$lib/services/backends/git/shared/repository';
 import { cmsConfig } from '$lib/services/config';
 import { user } from '$lib/services/user/account.svelte';
+import { runConcurrently } from '$lib/services/utils/scheduling';
 import { parseBranchName } from '$lib/services/workflow/branch';
 import {
   getForkBranchName,
@@ -272,7 +272,7 @@ export const pollForFork = async ({ repoPath, checkFork, attemptsLeft = FORK_POL
  * has completed, for what depends on it.
  * @param {() => Promise<void>} setUp Backend’s set-up, which records a fork if the user needs one.
  * @throws {Error} When the fork could not be set up.
- * @see https://sveltiacms.app/en/docs/workflows/open
+ * @see https://sveltiacms.app/docs/workflows/open
  */
 export const runOpenAuthoringSetUp = async (setUp) => {
   forkedRepository.current = undefined;
@@ -305,7 +305,7 @@ export const runOpenAuthoringSetUp = async (setUp) => {
  * whether the configured repository can be forked, given the access read earlier.
  * @param {() => Promise<RepositoryPath>} args.createFork Function to create a fork.
  * @throws {Error} When the fork could not be set up.
- * @see https://sveltiacms.app/en/docs/workflows/open
+ * @see https://sveltiacms.app/docs/workflows/open
  */
 export const setUpForkFor = async (args) => {
   const { repository, fetchAccess, fetchFork, prepareFork, fetchForkingAllowed } = args;

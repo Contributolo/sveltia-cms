@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMockAssetFolder } from '$lib/test/factories';
 
 import {
+  findSameUnsavedAsset,
   getAssetLibraryFolderMap,
   getDefaultAssetFolder,
   getFieldAssetFolder,
@@ -10,7 +11,6 @@ import {
   getTargetFolderPath,
   getUnsavedFileDisplayPath,
   getUnsavedFileName,
-  hasSameAsset,
   isAssetInSelectedFolder,
   listAssets,
   resolveUnsavedAssetPaths,
@@ -19,7 +19,6 @@ import {
 // Mock dependencies
 vi.mock('@sveltia/utils/crypto');
 vi.mock('@sveltia/utils/file');
-vi.mock('fast-deep-equal');
 vi.mock('$lib/services/assets/entry-relative', () => ({
   fillInternalPathTemplate: vi.fn(),
 }));
@@ -48,10 +47,9 @@ vi.mock('$lib/services/contents/draft/save/assets', async (importOriginal) => ({
 }));
 
 const { getAssetFolder } = await import('$lib/services/assets/folders');
-const { allAssetFolders } = await import('$lib/services/assets/folders');
+const { allAssetFolders, globalAssetFolder } = await import('$lib/services/assets/folders');
 const { getHash } = await import('@sveltia/utils/crypto');
 const { getPathInfo, isValidFileType } = await import('@sveltia/utils/file');
-const { default: equal } = await import('fast-deep-equal');
 const { fillInternalPathTemplate } = await import('$lib/services/assets/entry-relative');
 const { allAssets } = await import('$lib/services/assets/state');
 const { getSlugs } = await import('$lib/services/contents/draft/slugs');
@@ -284,7 +282,7 @@ describe('contents/fields/file/helpers', () => {
         expect(result.entry.folder).toEqual(mockFileFolder);
       });
 
-      it('should enable entry folder when fileAssetFolder exists and has template tags', () => {
+      it('should enable entry folder with template tags when there is no global folder', () => {
         const mockFileFolder = {
           collectionName: 'posts',
           fileName: 'post-1.md',
@@ -309,6 +307,54 @@ describe('contents/fields/file/helpers', () => {
 
         expect(result.entry.enabled).toBe(true);
         expect(result.entry.folder).toEqual(mockFileFolder);
+      });
+
+      describe('with a global folder', () => {
+        const templateFolder = createMockAssetFolder({
+          collectionName: 'posts',
+          internalPath: 'static/uploads/{{year}}/{{month}}',
+          publicPath: '/uploads/{{year}}/{{month}}',
+          hasTemplateTags: true,
+        });
+
+        beforeEach(() => {
+          vi.mocked(getAssetFolder).mockImplementation((args) =>
+            !('typedKeyPath' in args) && !args.fileName ? templateFolder : undefined,
+          );
+        });
+
+        afterEach(() => {
+          /** @type {any} */ (globalAssetFolder).current = undefined;
+        });
+
+        it('should not enable entry folder with template tags below the global folder', () => {
+          /** @type {any} */ (globalAssetFolder).current = createMockAssetFolder({
+            internalPath: 'static/uploads',
+          });
+
+          const result = getAssetLibraryFolderMap({ collectionName: 'posts' });
+
+          expect(result.entry.enabled).toBe(false);
+          expect(result.global.enabled).toBe(true);
+          // The folder is still where new files go
+          expect(getDefaultAssetFolder(result)).toBe(templateFolder);
+        });
+
+        it('should not enable entry folder with template tags when the global folder is the root', () => {
+          /** @type {any} */ (globalAssetFolder).current = createMockAssetFolder({
+            internalPath: '',
+          });
+
+          expect(getAssetLibraryFolderMap({ collectionName: 'posts' }).entry.enabled).toBe(false);
+        });
+
+        it('should enable entry folder with template tags outside the global folder', () => {
+          /** @type {any} */ (globalAssetFolder).current = createMockAssetFolder({
+            internalPath: 'static/images',
+          });
+
+          expect(getAssetLibraryFolderMap({ collectionName: 'posts' }).entry.enabled).toBe(true);
+        });
       });
 
       it('should use collectionAssetFolder as entry folder when fileAssetFolder is undefined', () => {
@@ -730,6 +776,48 @@ describe('contents/fields/file/helpers', () => {
       });
 
       expect(result).toBe(enabledFolder);
+    });
+
+    it('should prefer an entry folder with template tags to the global folder', () => {
+      const templateFolder = /** @type {import('$lib/types/private').AssetFolderInfo} */ (
+        createMockAssetFolder({
+          collectionName: 'posts',
+          internalPath: 'assets/uploads/{{year}}/{{month}}',
+          publicPath: '/uploads/{{year}}/{{month}}',
+          hasTemplateTags: true,
+        })
+      );
+
+      const globalFolder = /** @type {import('$lib/types/private').AssetFolderInfo} */ (
+        createMockAssetFolder({ internalPath: 'assets/uploads', publicPath: '/uploads' })
+      );
+
+      const result = getDefaultAssetFolder({
+        field: { folder: undefined, enabled: false },
+        entry: { folder: templateFolder, enabled: false },
+        file: { folder: undefined, enabled: false },
+        collection: { folder: templateFolder, enabled: false },
+        global: { folder: globalFolder, enabled: true },
+      });
+
+      expect(result).toBe(templateFolder);
+    });
+
+    it('should prefer an enabled field folder to an entry folder with template tags', () => {
+      const fieldFolder = /** @type {import('$lib/types/private').AssetFolderInfo} */ (
+        createMockAssetFolder({ internalPath: 'assets/banners', publicPath: '/banners' })
+      );
+
+      const templateFolder = /** @type {import('$lib/types/private').AssetFolderInfo} */ (
+        createMockAssetFolder({ internalPath: 'assets/{{year}}', hasTemplateTags: true })
+      );
+
+      const result = getDefaultAssetFolder({
+        field: { folder: fieldFolder, enabled: true },
+        entry: { folder: templateFolder, enabled: false },
+      });
+
+      expect(result).toBe(fieldFolder);
     });
 
     it('should return undefined when no folders are enabled', () => {
@@ -1287,6 +1375,56 @@ describe('contents/fields/file/helpers', () => {
           folderPath: '',
         }),
       ).toBe(true);
+    });
+
+    describe('with an asset filed under a folder with template tags', () => {
+      const globalFolder = createMockAssetFolder({
+        internalPath: 'static/uploads',
+        publicPath: '/uploads',
+      });
+
+      const templateFolder = createMockAssetFolder({
+        collectionName: 'posts',
+        internalPath: 'static/uploads/{{year}}/{{month}}',
+        publicPath: '/uploads/{{year}}/{{month}}',
+        hasTemplateTags: true,
+      });
+
+      const datedAsset = {
+        ...asset,
+        path: 'static/uploads/2025/03/photo.jpg',
+        folder: templateFolder,
+      };
+
+      it('should list it in a folder it is stored below', () => {
+        expect(
+          isAssetInSelectedFolder({
+            asset: datedAsset,
+            folder: globalFolder,
+            folderPath: 'static/uploads',
+          }),
+        ).toBe(true);
+      });
+
+      it('should not list it in a folder it is not stored below', () => {
+        expect(
+          isAssetInSelectedFolder({
+            asset: datedAsset,
+            folder: { ...globalFolder, internalPath: 'static/images' },
+            folderPath: 'static/images',
+          }),
+        ).toBe(false);
+      });
+
+      it('should not list it in another folder with template tags', () => {
+        expect(
+          isAssetInSelectedFolder({
+            asset: datedAsset,
+            folder: { ...templateFolder, internalPath: 'static/{{slug}}' },
+            folderPath: 'static/uploads',
+          }),
+        ).toBe(false);
+      });
     });
 
     describe('returns false for mismatching folder info', () => {
@@ -1931,7 +2069,7 @@ describe('contents/fields/file/helpers', () => {
     });
   });
 
-  describe('hasSameAsset', () => {
+  describe('findSameUnsavedAsset', () => {
     /** @type {import('$lib/types/private').AssetFolderInfo} */
     const folder = createMockAssetFolder({
       collectionName: 'posts',
@@ -1940,15 +2078,15 @@ describe('contents/fields/file/helpers', () => {
     });
 
     it('should return false when unsavedAssets is empty', () => {
-      expect(hasSameAsset({ sha: 'abc123', folder, unsavedAssets: [] })).toBe(false);
+      expect(findSameUnsavedAsset({ sha: 'abc123', folder, unsavedAssets: [] })).toBeUndefined();
     });
 
     it('should return false when asset has no file', () => {
       const asset = /** @type {any} */ ({ file: undefined, sha: 'abc123', folder });
 
-      vi.mocked(equal).mockReturnValue(true);
-
-      expect(hasSameAsset({ sha: 'abc123', folder, unsavedAssets: [asset] })).toBe(false);
+      expect(
+        findSameUnsavedAsset({ sha: 'abc123', folder, unsavedAssets: [asset] }),
+      ).toBeUndefined();
     });
 
     it('should return false when asset folder does not match', () => {
@@ -1956,28 +2094,49 @@ describe('contents/fields/file/helpers', () => {
       const assetFolder = { ...folder, internalPath: 'other' };
       const asset = /** @type {any} */ ({ file, sha: 'abc123', folder: assetFolder });
 
-      vi.mocked(equal).mockReturnValue(false);
+      expect(
+        findSameUnsavedAsset({ sha: 'abc123', folder, unsavedAssets: [asset] }),
+      ).toBeUndefined();
+    });
 
-      expect(hasSameAsset({ sha: 'abc123', folder, unsavedAssets: [asset] })).toBe(false);
-      expect(equal).toHaveBeenCalledWith(assetFolder, folder);
+    it('should return true for another folder with the same path', () => {
+      const file = new File(['data'], 'photo.jpg');
+      const assetFolder = { ...folder, collectionName: 'pages' };
+      const asset = /** @type {any} */ ({ file, sha: 'abc123', folder: assetFolder });
+
+      expect(findSameUnsavedAsset({ sha: 'abc123', folder, unsavedAssets: [asset] })).toBe(asset);
+    });
+
+    it('should tell a folder apart from none', () => {
+      const file = new File(['data'], 'photo.jpg');
+      const asset = /** @type {any} */ ({ file, sha: 'abc123', folder });
+      const folderless = /** @type {any} */ ({ file, sha: 'abc123', folder: undefined });
+
+      expect(
+        findSameUnsavedAsset({ sha: 'abc123', folder: undefined, unsavedAssets: [asset] }),
+      ).toBeUndefined();
+      expect(
+        findSameUnsavedAsset({ sha: 'abc123', folder, unsavedAssets: [folderless] }),
+      ).toBeUndefined();
+      expect(
+        findSameUnsavedAsset({ sha: 'abc123', folder: undefined, unsavedAssets: [folderless] }),
+      ).toBe(folderless);
     });
 
     it('should return false when hash does not match', () => {
       const file = new File(['data'], 'photo.jpg');
       const asset = /** @type {any} */ ({ file, sha: 'different-hash', folder });
 
-      vi.mocked(equal).mockReturnValue(true);
-
-      expect(hasSameAsset({ sha: 'abc123', folder, unsavedAssets: [asset] })).toBe(false);
+      expect(
+        findSameUnsavedAsset({ sha: 'abc123', folder, unsavedAssets: [asset] }),
+      ).toBeUndefined();
     });
 
     it('should return true when hash and folder both match', () => {
       const file = new File(['data'], 'photo.jpg');
       const asset = /** @type {any} */ ({ file, sha: 'abc123', folder });
 
-      vi.mocked(equal).mockReturnValue(true);
-
-      expect(hasSameAsset({ sha: 'abc123', folder, unsavedAssets: [asset] })).toBe(true);
+      expect(findSameUnsavedAsset({ sha: 'abc123', folder, unsavedAssets: [asset] })).toBe(asset);
     });
 
     it('should return true when at least one asset matches among multiple', () => {
@@ -1986,18 +2145,16 @@ describe('contents/fields/file/helpers', () => {
         { file: new File(['data2'], 'photo2.jpg'), sha: 'abc123', folder },
       ]);
 
-      vi.mocked(equal).mockReturnValue(true);
-
-      expect(hasSameAsset({ sha: 'abc123', folder, unsavedAssets: assets })).toBe(true);
+      expect(findSameUnsavedAsset({ sha: 'abc123', folder, unsavedAssets: assets })).toBe(
+        assets[1],
+      );
     });
 
     it('should compare the stored hash without reading the file', () => {
       const file = new File(['data'], 'photo.jpg');
       const asset = /** @type {any} */ ({ file, sha: 'abc123', folder });
 
-      vi.mocked(equal).mockReturnValue(true);
-
-      expect(hasSameAsset({ sha: 'abc123', folder, unsavedAssets: [asset] })).toBe(true);
+      expect(findSameUnsavedAsset({ sha: 'abc123', folder, unsavedAssets: [asset] })).toBe(asset);
       expect(getHash).not.toHaveBeenCalled();
     });
   });

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { REMOVED_BACKEND_OPTIONS } from '$lib/services/config/parser/removed';
 import { createCollectors } from '$lib/test/config-parser';
 
 // Mock @sveltia/i18n
@@ -11,6 +12,7 @@ const mockI18nStrings = {
   'config.error.unsupported_deprecated_backend': 'Deprecated backend: {name}',
   'config.error.unsupported_custom_backend': 'Unsupported backend: {name}',
   'config.error.unsupported_backend_suggestion': 'Please check the supported backends.',
+  'config.error.git_gateway_alternative': 'For user management, use <a>Sveltia CMS Additions</a>.',
   'config.error.missing_repository': 'Missing repository',
   'config.error.invalid_repository': 'Invalid repository format',
   'config.error.missing_api_root': 'Missing API root',
@@ -36,12 +38,6 @@ const mockIsObject = vi.fn();
 
 vi.mock('@sveltia/utils/object', () => ({
   isObject: mockIsObject,
-}));
-
-const mockWarnDeprecation = vi.fn();
-
-vi.mock('$lib/services/config/deprecations', () => ({
-  warnDeprecation: mockWarnDeprecation,
 }));
 
 vi.mock('$lib/services/backends', () => ({
@@ -195,6 +191,10 @@ describe('parseBackendConfig', () => {
       // 'unsupported_deprecated_backend' message key
       expect(error).toContain('Deprecated backend: Git Gateway');
       expect(error).toContain('Please check the supported backends');
+      expect(error).toContain(
+        '<a href="https://sveltiacms.app/docs/additions" target="_blank" ' +
+          'rel="noopener noreferrer">Sveltia CMS Additions</a>',
+      );
     });
 
     it('should use "known" message branch for non-deprecated unsupported backend', async () => {
@@ -213,6 +213,7 @@ describe('parseBackendConfig', () => {
       // 'unsupported_known_backend' message key
       expect(error).toContain('Unsupported backend: Azure DevOps');
       expect(error).toContain('Please check the supported backends');
+      expect(error).not.toContain('Sveltia CMS Additions');
     });
   });
 
@@ -226,7 +227,10 @@ describe('parseBackendConfig', () => {
       parseBackendConfig(config, collectors);
 
       expect(collectors.errors.size).toBe(0);
-      expect(mockCheckUnsupportedOptions).not.toHaveBeenCalled();
+      // Only the removed options are checked for a backend other than Git
+      expect(mockCheckUnsupportedOptions).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ UNSUPPORTED_OPTIONS: REMOVED_BACKEND_OPTIONS }),
+      );
     });
   });
 
@@ -512,7 +516,7 @@ describe('parseBackendConfig', () => {
       }
 
       expect([...collectors.errors][0]).toContain(
-        'href="https://sveltiacms.app/en/docs/backends/gitea-forgejo#authentication"',
+        'href="https://sveltiacms.app/docs/backends/gitea-forgejo#authentication"',
       );
     });
   });
@@ -749,7 +753,7 @@ describe('parseBackendConfig', () => {
       const [error] = [...collectors.errors];
 
       expect(error).toContain(
-        'href="https://sveltiacms.app/en/docs/backends/gitea-forgejo#authentication"',
+        'href="https://sveltiacms.app/docs/backends/gitea-forgejo#authentication"',
       );
     });
 
@@ -964,41 +968,28 @@ describe('parseBackendConfig', () => {
     });
   });
 
-  describe('deprecated options', () => {
-    it('should warn when automatic_deployments is present', async () => {
-      const { parseBackendConfig } = await import('./backend.js');
-      const collectors = createCollectors();
+  describe('removed options', () => {
+    it.each(['github', 'test-repo'])(
+      'should check the options removed from the %s backend',
+      async (name) => {
+        const { parseBackendConfig } = await import('./backend.js');
+        const collectors = createCollectors();
 
-      /** @type {any} */
-      const config = {
-        backend: {
-          name: 'github',
-          repo: 'owner/repo',
-          automatic_deployments: true,
-        },
-      };
+        /** @type {any} */
+        const config = {
+          backend: { name, repo: 'owner/repo', automatic_deployments: false },
+        };
 
-      parseBackendConfig(config, collectors);
+        parseBackendConfig(config, collectors);
 
-      expect(mockWarnDeprecation).toHaveBeenCalledWith('automatic_deployments');
-    });
-
-    it('should not warn when automatic_deployments is undefined', async () => {
-      const { parseBackendConfig } = await import('./backend.js');
-      const collectors = createCollectors();
-
-      /** @type {any} */
-      const config = {
-        backend: {
-          name: 'github',
-          repo: 'owner/repo',
-        },
-      };
-
-      parseBackendConfig(config, collectors);
-
-      expect(mockWarnDeprecation).not.toHaveBeenCalled();
-    });
+        expect(mockCheckUnsupportedOptions).toHaveBeenCalledWith({
+          UNSUPPORTED_OPTIONS: REMOVED_BACKEND_OPTIONS,
+          config: config.backend,
+          context: { cmsConfig: config },
+          collectors,
+        });
+      },
+    );
   });
 
   describe('unsupported options', () => {
@@ -1038,7 +1029,10 @@ describe('parseBackendConfig', () => {
 
       parseBackendConfig(config, collectors);
 
-      expect(mockCheckUnsupportedOptions).not.toHaveBeenCalled();
+      // Only the removed options are checked
+      expect(mockCheckUnsupportedOptions).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ UNSUPPORTED_OPTIONS: REMOVED_BACKEND_OPTIONS }),
+      );
     });
   });
   describe('open authoring', () => {

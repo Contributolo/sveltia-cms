@@ -1,8 +1,8 @@
-import { mapConcurrently } from '$lib/services/backends/git/shared/concurrency';
 import { createLocalizedError } from '$lib/services/backends/git/shared/errors';
 import { cmsConfig } from '$lib/services/config';
 import { getCollectionLabel } from '$lib/services/contents/collection';
 import { user } from '$lib/services/user/account.svelte';
+import { mapConcurrently } from '$lib/services/utils/scheduling';
 import { openAuthoring } from '$lib/services/workflow/open-authoring';
 
 /**
@@ -13,7 +13,7 @@ import { openAuthoring } from '$lib/services/workflow/open-authoring';
 /**
  * Default commit message templates.
  * @see https://decapcms.org/docs/configuration-options/#commit-message-templates
- * @see https://sveltiacms.app/en/docs/backends#commit-messages
+ * @see https://sveltiacms.app/docs/backends#commit-messages
  */
 const DEFAULT_COMMIT_MESSAGES = {
   create: 'Create {{collection}} “{{slug}}”',
@@ -152,19 +152,17 @@ const applyUserMessage = (message, userMessage, mode) => {
 /**
  * Check whether a commit is expected to start a deployment, which is when its message goes without
  * the skip-CI marker added by {@link createCommitMessage}. The commit’s own `skipCI` option takes
- * precedence over the `skip_ci` and `automatic_deployments` backend options. To avoid unexpected
- * data retention, deletions are always deployed.
+ * precedence over the `skip_ci` backend option. To avoid unexpected data retention, deletions are
+ * always deployed.
  * @param {Partial<CommitOptions>} options Commit options.
  * @returns {boolean} Result.
  */
 export const isDeployingCommit = ({ commitType, skipCI }) => {
-  // Read the options rather than `skipCIEnabled`, whose module imports the backends using this one
-  const { skip_ci: skipCIEnabled, automatic_deployments: autoDeploy } = getBackendOptions();
+  // Read the option rather than `skipCIEnabled`, whose module imports the backends using this one
+  const { skip_ci: skipCIEnabled } = getBackendOptions();
 
   return (
-    commitType === 'delete' ||
-    commitType === 'deleteMedia' ||
-    !(skipCI ?? (skipCIEnabled === true || autoDeploy === false))
+    commitType === 'delete' || commitType === 'deleteMedia' || !(skipCI ?? skipCIEnabled === true)
   );
 };
 

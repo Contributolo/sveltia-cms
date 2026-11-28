@@ -162,6 +162,90 @@ test('moves an entry through the review stages', async ({ cms, github, page }) =
     .toEqual({ labels: ['sveltia-cms/draft'], draft: true });
 });
 
+test.describe('with a singleton', () => {
+  test.use({
+    config: {
+      ...WORKFLOW_CONFIG,
+      singletons: [
+        {
+          name: 'team',
+          label: 'Team',
+          file: 'content/team.yml',
+          fields: [{ name: 'title', label: 'Title', widget: 'string' }],
+        },
+      ],
+    },
+  });
+
+  test.beforeEach(async ({ github }) => {
+    github.commit({ 'content/team.yml': 'title: Team\n' });
+  });
+
+  ['Send for Review', 'Later'].forEach((button) => {
+    test(`keeps the singleton open after saving it and choosing ${button}`, async ({
+      cms,
+      github,
+      page,
+    }) => {
+      await cms.open();
+      await page.getByRole('treeitem', { name: 'Team' }).click();
+
+      const editor = getEditor(page);
+
+      await editor.getByRole('textbox', { name: 'Title' }).fill('Our Team');
+      await editor.getByRole('button', { name: 'Save' }).click();
+      await page
+        .getByRole('alertdialog', { name: 'Send for Review' })
+        .getByRole('button', { name: button })
+        .click();
+
+      const label = button === 'Later' ? 'sveltia-cms/draft' : 'sveltia-cms/pending_review';
+
+      await expect.poll(() => github.pullRequests).toMatchObject([{ labels: [label] }]);
+      // Closing the editor would land on the posts, which have nothing to do with the singleton.
+      // The button reads Saving… until the save is done, then has nothing more to save
+      await expect(editor.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+      await expect(
+        editor.getByRole('button', { name: button === 'Later' ? /Draft/ : /In Review/ }),
+      ).toBeVisible();
+      await expect(editor.getByRole('textbox', { name: 'Title' })).toHaveValue('Our Team');
+      expect(new URL(page.url()).hash).toBe('#/collections/_singletons/entries/team');
+    });
+  });
+
+  test('goes back to where the singleton was opened from once it’s published', async ({
+    cms,
+    github,
+    page,
+  }) => {
+    await cms.open();
+    await expect(page).toHaveURL(/#\/collections\/posts$/);
+    await page.getByRole('treeitem', { name: 'Team' }).click();
+
+    const editor = getEditor(page);
+
+    await editor.getByRole('textbox', { name: 'Title' }).fill('Our Team');
+    await editor.getByRole('button', { name: 'Save' }).click();
+    await page
+      .getByRole('alertdialog', { name: 'Send for Review' })
+      .getByRole('button', { name: 'Send for Review' })
+      .click();
+    await expect(editor.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+    await cms.changeStatus(/Status: .*In Review/, 'Ready');
+    await editor.getByRole('button', { name: 'Publish Entry' }).click();
+    await page
+      .getByRole('alertdialog', { name: 'Publish Entry' })
+      .getByRole('button', { name: 'Publish' })
+      .click();
+
+    await expect.poll(() => github.pullRequests[0]?.state).toBe('merged');
+    // Not the list of singletons, which the sidebar doesn’t offer while there are collections
+    await expect(editor).toBeHidden();
+    await expect(page).toHaveURL(/#\/collections\/posts$/);
+    expect(github.readFile('content/team.yml')).toBe('title: Our Team\n');
+  });
+});
+
 test('approves a colleague’s pull request while it’s marked as ready', async ({
   cms,
   github,

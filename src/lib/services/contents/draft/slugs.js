@@ -13,7 +13,7 @@ import {
   getLocalizingKeyPaths,
   getSlugOptions,
   hasLocalizedSlugs,
-  LEGACY_SLUG_EDITOR_TAG,
+  SLUG_EDITOR_TAG,
 } from '$lib/services/contents/collection/slug';
 import { extractDateTime } from '$lib/services/contents/entry';
 import { getOrCreate } from '$lib/services/utils/cache';
@@ -228,7 +228,7 @@ export const getSlugTemplate = ({ draft, locale, templateOnly = false }) => {
   const { template, editorRequired } = getSlugOptions(collection);
 
   if (!templateOnly && !editorRequired && hasTypedSlug({ draft, locale })) {
-    return LEGACY_SLUG_EDITOR_TAG;
+    return SLUG_EDITOR_TAG;
   }
 
   return template;
@@ -421,7 +421,7 @@ export const getLocalizedSlugs = ({
  * @param {LocaleSlugMap | undefined} args.localizedSlugs Localized slug map.
  * @param {FillTemplateOptions} args.fillSlugOptions Arguments for {@link fillTemplate}.
  * @returns {string | undefined} Canonical slug.
- * @see https://sveltiacms.app/en/docs/i18n/slugs#localizing-entry-slugs
+ * @see https://sveltiacms.app/docs/i18n/slugs#localizing-entry-slugs
  * @see https://gohugo.io/content-management/multilingual/#bypassing-default-linking
  */
 export const getCanonicalSlug = ({ draft, defaultLocaleSlug, localizedSlugs, fillSlugOptions }) => {

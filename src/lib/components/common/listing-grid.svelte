@@ -108,10 +108,6 @@
 
         .grid-cell {
           display: block;
-
-          &.image:empty {
-            aspect-ratio: 1 / 1;
-          }
         }
 
         .checkbox {

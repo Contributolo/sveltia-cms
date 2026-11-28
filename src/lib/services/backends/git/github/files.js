@@ -13,7 +13,6 @@ import {
   repository,
 } from '$lib/services/backends/git/github/repository';
 import { fetchAPI, fetchGraphQL } from '$lib/services/backends/git/shared/api';
-import { mapConcurrently, runConcurrently } from '$lib/services/backends/git/shared/concurrency';
 import { createLocalizedError } from '$lib/services/backends/git/shared/errors';
 import { fetchRepositoryFiles } from '$lib/services/backends/git/shared/files';
 import { startSimulatedProgress } from '$lib/services/backends/git/shared/progress';
@@ -21,6 +20,7 @@ import { getRepositoryPath } from '$lib/services/backends/git/shared/repository'
 import { toFileListItems } from '$lib/services/backends/git/shared/tree';
 import { getRootDir } from '$lib/services/backends/root-dir';
 import { getBotCoAuthor } from '$lib/services/utils/commit-author';
+import { mapConcurrently, runConcurrently } from '$lib/services/utils/scheduling';
 import { encodePathSegments } from '$lib/services/utils/url';
 
 /**
@@ -172,7 +172,10 @@ export const getFileContentsFragment = ({ type, sha }) =>
     : `object(oid: ${JSON.stringify(sha)}) { ... on Blob { text isTruncated } }`;
 
 /**
- * Get the GraphQL field selection for fetching the last commit of the given file.
+ * Get the GraphQL field selection for fetching the last commit of the given file. The commit body
+ * is only requested with Sveltia CMS Additions, whose GitHub App credits the user in a trailer:
+ * many files can share the same last commit, e.g. a squash merge, whose body would otherwise come
+ * back once per file on a cold start.
  * @param {BaseFileListItem} file File.
  * @returns {string} Field selection.
  */
@@ -191,7 +194,7 @@ export const getFileMetadataFragment = ({ path }) => `
               }
             }
             committedDate
-            messageBody
+            ${isAdditionsEnabled() ? 'messageBody' : ''}
           }
         }
       }

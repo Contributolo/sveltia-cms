@@ -21,7 +21,7 @@ import { createRootEffect } from '$lib/services/utils/state.svelte';
  * Comparison operators a view filter or group can define in addition to, or instead of, `pattern`.
  * Listed in the order the operators are written to a condition key by {@link getConditionKey}.
  * @type {('eq' | 'ne' | 'lt' | 'lte' | 'gt' | 'gte' | 'in' | 'not_in' | 'empty')[]}
- * @see https://sveltiacms.app/en/docs/collections/entries/views#filtering
+ * @see https://sveltiacms.app/docs/collections/entries/views#filtering
  */
 export const COMPARISON_OPERATORS = ['eq', 'ne', 'lt', 'lte', 'gt', 'gte', 'in', 'not_in', 'empty'];
 
@@ -237,6 +237,23 @@ export const sortItemsByKey = (items, getKey, isStringType, order) => {
 
   return items;
 };
+
+/**
+ * Map the key of each item in the given groups to the item’s row index in a list, for rows to
+ * resolve their `aria-rowindex` in O(1). The index is counted across the groups rather than within
+ * each one, as the rows of every group make up one grid.
+ * @template T
+ * @param {Record<string, T[]>} groups Items grouped as the list shows them.
+ * @param {number} offset Number of rows shown before the items, e.g. subfolders.
+ * @param {(item: T) => string} getKey Function to get the key of an item.
+ * @returns {Map<string, number>} Map of item keys to row indices.
+ */
+export const getRowIndexMap = (groups, offset, getKey) =>
+  new Map(
+    Object.values(groups)
+      .flat(1)
+      .map((item, index) => [getKey(item), index + offset]),
+  );
 
 /**
  * Get the names of the groups that can be collapsed. The `*` group, which holds every item when

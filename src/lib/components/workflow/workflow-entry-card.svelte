@@ -19,6 +19,7 @@
   import { getCollectionFile } from '$lib/services/contents/collection/files';
   import { getUnpublishedEntryEditorPath } from '$lib/services/contents/editor/route';
   import { deployments, productionSHA } from '$lib/services/deployments';
+  import { formatMonthDay } from '$lib/services/utils/date';
   import { checkPublishedVersion, getPublishAction } from '$lib/services/workflow';
   import { getCompanionNotes, getUnpublishedEntryLabel } from '$lib/services/workflow/board';
   import { getWorkflowStages } from '$lib/services/workflow/stages';
@@ -67,8 +68,6 @@
   const movable = $derived(
     !deletion && !deploying && !readonly && getWorkflowStages(collection).length > 1,
   );
-  // The card has no locale of its own, so the link points at the entry’s default one
-  const defaultLocale = $derived((collectionFile ?? collection)?._i18n?.defaultLocale);
   // A merged change goes out with the production build, which is a different commit from the pull
   // request’s, and a later one if another change has been merged since
   const deploySHA = $derived(deploying ? productionSHA.current : pullRequest.headSHA);
@@ -157,10 +156,7 @@ a merged or read-only one, or one with no other stage to move to -->
         <span role="none" class="author"><bdi>{pullRequest.author.name}</bdi></span>
       {/if}
       <span role="none" class="date">
-        {pullRequest.updatedDate.toLocaleDateString(appLocale.current, {
-          month: 'short',
-          day: 'numeric',
-        })}
+        {formatMonthDay(pullRequest.updatedDate, appLocale.current)}
       </span>
       {#if pullRequest.fork}
         <span role="none" class="note">{_('workflow.from_fork')}</span>
@@ -171,11 +167,10 @@ a merged or read-only one, or one with no other stage to move to -->
       <DeployStatusBadge state={deployState} />
     </div>
     <div role="none" class="actions">
-      {#if collection && defaultLocale && !gone}
+      {#if collection && !gone}
         <!-- A merged change is on the live site, or on its way there, rather than on a preview -->
         <PreviewLinkButton
           {entry}
-          locale={defaultLocale}
           {collection}
           {collectionFile}
           pullRequest={deploying ? undefined : pullRequest}

@@ -16,6 +16,7 @@ import {
   buildCascadeDeleteChanges,
   planCascadeDeleteOrThrow,
 } from '$lib/services/contents/entry/relations/cascade/delete';
+import { runConcurrently } from '$lib/services/utils/scheduling';
 
 /**
  * @import { Asset, Entry, FileChange, InternalEntryCollection } from '$lib/types/private';
@@ -128,10 +129,13 @@ export const deleteEntries = async (entries, assets = []) => {
 
   updateStores({ ids, assetPaths });
 
-  // Comments kept by Sveltia CMS Additions go with their entry, in the background
-  if (collection) {
-    entries.forEach(({ subPath }) => {
-      getAdditions()?.deleteEntryComments(getEntryKey(collection.name, subPath));
-    });
+  const additions = getAdditions();
+
+  // Comments kept by Sveltia CMS Additions go with their entry, in the background. Only a few
+  // requests are sent at a time, as each entry needs one when the comment counts are unknown
+  if (collection && additions) {
+    runConcurrently(entries, ({ subPath }) =>
+      additions.deleteEntryComments(getEntryKey(collection.name, subPath)),
+    );
   }
 };

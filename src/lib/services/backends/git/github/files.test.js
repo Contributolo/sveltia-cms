@@ -27,9 +27,9 @@ import {
   repository,
 } from '$lib/services/backends/git/github/repository';
 import { fetchAPI, fetchGraphQL } from '$lib/services/backends/git/shared/api';
-import { MAX_CONCURRENT_REQUESTS } from '$lib/services/backends/git/shared/concurrency';
 import { fetchAndParseFiles } from '$lib/services/backends/git/shared/fetch';
 import { startSimulatedProgress } from '$lib/services/backends/git/shared/progress';
+import { MAX_CONCURRENT_REQUESTS } from '$lib/services/utils/scheduling';
 import { forkedRepository, openAuthoringInitialized } from '$lib/services/workflow/open-authoring';
 
 // Mock dependencies
@@ -328,6 +328,17 @@ describe('GitHub files service', () => {
 
       expect(result).toContain('ref(qualifiedName: $branch)');
       expect(result).toContain('history(first: 1, path: "image.png")');
+      expect(result).not.toContain('messageBody');
+    });
+
+    test('requests the commit body with Sveltia CMS Additions', () => {
+      vi.mocked(isAdditionsEnabled).mockReturnValueOnce(true);
+
+      const result = getFileMetadataFragment(
+        /** @type {any} */ ({ type: 'asset', path: 'image.png', sha: 'sha1' }),
+      );
+
+      expect(result).toContain('messageBody');
     });
   });
 

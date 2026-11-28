@@ -14,11 +14,8 @@ import {
 import { resetDeployingEntries, trackDeployingEntry } from '$lib/services/workflow/deploy';
 import { reloadUnpublishedEntries } from '$lib/services/workflow/load';
 import { forkedRepository } from '$lib/services/workflow/open-authoring';
-import {
-  discardWorkflowEntry,
-  publishReviewedEntry,
-  updateWorkflowStatus,
-} from '$lib/services/workflow/save';
+import { discardWorkflowEntry } from '$lib/services/workflow/removal';
+import { publishReviewedEntry, updateWorkflowStatus } from '$lib/services/workflow/save';
 import { canMoveToStatus, canPublish } from '$lib/services/workflow/validate';
 import {
   createMockEntry,
@@ -44,6 +41,8 @@ vi.mock('$lib/services/workflow/save', () => ({
   saveWorkflowChanges: vi.fn(),
   updateWorkflowStatus: vi.fn(),
   publishReviewedEntry: vi.fn(),
+}));
+vi.mock('$lib/services/workflow/removal', () => ({
   discardWorkflowEntry: vi.fn(),
   deleteWorkflowEntry: vi.fn(),
   discardWorkflowEntries: vi.fn(),
@@ -147,6 +146,10 @@ describe('WorkflowPage', () => {
     expect(getCards('In Review')).toEqual(['review-1']);
     expect(getCards('Ready')).toEqual(['ready-1']);
     expect(getCards('Pending Deletion')).toEqual(['gone-1']);
+    // Each column is named by its own heading
+    await expect
+      .element(board.getByRole('group', { name: 'In Review' }))
+      .toHaveAttribute('aria-labelledby', 'pending_review-column-title');
     expect(announcedPageStatus.current).toBe(
       'You’re now viewing the Editorial Workflow board. Drafts: 2. In Review: 1. Ready: 1. Pending Deletion: 1.',
     );
@@ -662,6 +665,10 @@ describe('WorkflowPage', () => {
       .toHaveAttribute('aria-label', 'Drafts');
     await expect.poll(() => container.querySelectorAll('.column').length).toBe(1);
     expect(container.querySelector('.board.single')).not.toBeNull();
+    // The column has no heading of its own to repeat the page title, but keeps its name
+    expect(container.querySelector('.column header')).toBeNull();
+    expect(container.querySelector('.column')?.getAttribute('aria-label')).toBe('Drafts');
+    expect(container.querySelector('.column')?.hasAttribute('aria-labelledby')).toBe(false);
     expect(
       page.getByRole('list', { name: 'Drafts' }).getByRole('listitem').elements(),
     ).toHaveLength(4);

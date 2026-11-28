@@ -1,8 +1,24 @@
-import { getDroppedFileDestination } from '$lib/services/contents/fields/file/resources';
+import { processResource } from '$lib/services/contents/fields/file/process';
+import {
+  getDroppedFileDestination,
+  processResources,
+} from '$lib/services/contents/fields/file/resources';
 import { getPreferredLibraryNames } from '$lib/services/integrations/media-libraries/options';
+import { startUniqueFileTasks } from '$lib/services/utils/file';
+import { createConcurrencyLimiter } from '$lib/services/utils/scheduling';
 
 /**
- * @import { EditorComponentDefinition, ImageField } from '$lib/types/public';
+ * @import {
+ * AssetFolderInfo,
+ * EntryDraft,
+ * InternalLocaleCode,
+ * SelectedResource,
+ * } from '$lib/types/private';
+ * @import {
+ * DefaultMediaLibraryConfig,
+ * EditorComponentDefinition,
+ * ImageField,
+ * } from '$lib/types/public';
  * @import { MediaFieldAssetOptions } from '$lib/services/contents/fields/file/resources';
  * @import { ImageEntry } from '$lib/services/contents/fields/rich-text/images';
  */
@@ -14,6 +30,20 @@ import { getPreferredLibraryNames } from '$lib/services/integrations/media-libra
  * @property {File[]} uploadFiles Files to be uploaded to a cloud storage service in the Select
  * Assets dialog, which asks for the credentials if needed.
  * @property {boolean} rejected Whether some files have been left out, as no location can take them.
+ */
+
+/**
+ * @typedef {object} ImageInsertionArgs
+ * @property {EntryDraft} draft Entry draft the images are inserted into.
+ * @property {AssetFolderInfo | undefined} folder Folder to save a file to.
+ * @property {DefaultMediaLibraryConfig} libraryConfig Default media library configuration.
+ * @property {InternalLocaleCode} locale Locale the images are inserted for.
+ * @property {() => boolean} isCurrent Function to check whether the editor still shows the content
+ * the images are inserted into. The editor is reused when the pane switches to another locale or
+ * another entry is opened, so an image would otherwise be inserted into the content it shows then,
+ * with a path resolved for the one it was meant for.
+ * @property {(src: string, alt: string) => void} insertImage Function to insert an image into the
+ * editor.
  */
 
 /**
@@ -57,4 +87,94 @@ export const sortDroppedImages = ({ images, srcFieldConfig, assetOptions }) => {
     uploadFiles: destination ? files : [],
     rejected: !destination && !!files.length,
   };
+};
+
+/**
+ * Maximum number of dropped or pasted files processed at the same time. Processing can decode and
+ * encode an image, which is heavy on memory, so only a few run at once.
+ */
+const MAX_CONCURRENT_FILES = 4;
+
+/**
+ * Insert the images dropped or pasted into the rich text editor that go in right away, in order. A
+ * file is saved to the repository along with the entry first, and a remote image is linked by its
+ * URL. The files are processed a few at a time, while the images are inserted in their original
+ * order. Nothing more is processed or inserted once the editor shows other content.
+ * @param {ImageInsertionArgs & { images: ImageEntry[] }} args Arguments.
+ * @returns {Promise<boolean>} Whether every image has been handled, `false` if the editor has
+ * moved on to other content in the meantime.
+ */
+export const insertInlineImages = async ({
+  draft,
+  images,
+  folder,
+  libraryConfig,
+  locale,
+  isCurrent,
+  insertImage,
+}) => {
+  const limit = createConcurrencyLimiter(MAX_CONCURRENT_FILES);
+  const files = images.flatMap(({ file }) => file ?? []);
+
+  // Identical files dropped together share one result. A file isn’t processed once the editor shows
+  // other content, so it’s not cached for a draft that isn’t shown any more
+  const fileValues = await startUniqueFileTasks(files, (file) =>
+    limit(async () =>
+      isCurrent()
+        ? (await processResource({ draft, resource: { file, folder }, libraryConfig, locale }))
+            .value
+        : undefined,
+    ),
+  );
+
+  const values = images.map(({ file, src }) =>
+    file ? fileValues[files.indexOf(file)] : Promise.resolve(src),
+  );
+
+  // The results are awaited in order below, so a failure after an earlier one isn’t reported as
+  // an unhandled rejection
+  values.forEach((value) => {
+    value.catch(() => {});
+  });
+
+  // eslint-disable-next-line no-restricted-syntax
+  for (const [index, { file, alt = '' }] of images.entries()) {
+    // eslint-disable-next-line no-await-in-loop
+    const src = await values[index];
+
+    if (file && !isCurrent()) {
+      return false;
+    }
+
+    if (src) {
+      insertImage(src, alt);
+    }
+  }
+
+  return true;
+};
+
+/**
+ * Insert the images selected in the Select Assets dialog, which uploads the files to a cloud
+ * storage service. Nothing is inserted if the editor shows other content once they’re processed.
+ * @param {ImageInsertionArgs & { resources: SelectedResource[] }} args Arguments.
+ */
+export const insertSelectedImages = async ({
+  draft,
+  resources,
+  folder,
+  libraryConfig,
+  locale,
+  isCurrent,
+  insertImage,
+}) => {
+  const results = await processResources({ draft, resources, folder, libraryConfig, locale });
+
+  if (isCurrent()) {
+    results.forEach(({ value }) => {
+      if (value) {
+        insertImage(value, '');
+      }
+    });
+  }
 };

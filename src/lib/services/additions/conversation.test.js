@@ -84,6 +84,7 @@ describe('loadConversation', () => {
       loading: false,
       loaded: true,
       error: '',
+      unreachable: false,
       hasMore: true,
     });
 
@@ -91,17 +92,60 @@ describe('loadConversation', () => {
       new Error('Forbidden', { cause: { message: 'Not allowed' } }),
     );
     await loadConversation(KEY);
-    expect(conversations.entries[KEY]).toMatchObject({ error: 'Not allowed', loading: false });
+    expect(conversations.entries[KEY]).toMatchObject({
+      error: 'Not allowed',
+      unreachable: false,
+      loading: false,
+    });
     expect(conversations.entries[KEY].comments).toHaveLength(1);
 
     vi.mocked(fetchComments).mockRejectedValue(new Error('Network'));
     await loadConversation(KEY);
     expect(conversations.entries[KEY].error).toBe('additions.error.unexpected');
 
+    vi.mocked(fetchComments).mockRejectedValue(
+      new Error('Unreachable', { cause: { message: 'Not reached', unreachable: true } }),
+    );
+    await loadConversation(KEY);
+    expect(conversations.entries[KEY]).toMatchObject({ error: 'Not reached', unreachable: true });
+    expect(conversations.entries[KEY].comments).toHaveLength(1);
+
     // A later success clears the error
     vi.mocked(fetchComments).mockResolvedValue({ items: [], hasMore: false });
     await loadConversation(KEY);
-    expect(conversations.entries[KEY]).toMatchObject({ error: '', comments: [] });
+    expect(conversations.entries[KEY]).toMatchObject({
+      error: '',
+      unreachable: false,
+      comments: [],
+    });
+  });
+
+  test('keeps the items of the comments that haven’t changed', async () => {
+    const date = '2026-10-13T00:00:00Z';
+
+    vi.mocked(fetchComments).mockResolvedValue({
+      items: [createItem('c1', date), createItem('c2', date)],
+      hasMore: false,
+    });
+    await loadConversation(KEY);
+
+    const [first, second] = conversations.entries[KEY].comments;
+
+    vi.mocked(fetchComments).mockResolvedValue({
+      items: [
+        createItem('c1', date),
+        { ...createItem('c2', date), body: 'Edited' },
+        createItem('c3', date),
+      ],
+      hasMore: false,
+    });
+    await loadConversation(KEY);
+
+    const { comments } = conversations.entries[KEY];
+
+    expect(comments[0]).toBe(first);
+    expect(comments[1]).not.toBe(second);
+    expect(comments.map(({ body }) => body)).toEqual(['c1', 'Edited', 'c3']);
   });
 });
 

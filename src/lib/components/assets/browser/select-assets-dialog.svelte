@@ -22,6 +22,8 @@
   import ViewSwitcher from '$lib/components/common/page-toolbar/view-switcher.svelte';
   import { getPendingUploadAction } from '$lib/services/assets/browser/pending-uploads';
   import {
+    getDefaultLibraryFolderKey,
+    getDroppedResources,
     getInitialLibraryName,
     getInsertedResources,
     getLocationResources,
@@ -31,18 +33,14 @@
     sortServicesByName,
   } from '$lib/services/assets/browser/select-assets-dialog.svelte';
   import { fillLibraryPrefix } from '$lib/services/assets/external/prefix';
+  import { hasFixedPath } from '$lib/services/assets/fixed-path';
   import { assetsLocked } from '$lib/services/assets/folders';
   import { revokeBlobURLIfNeeded } from '$lib/services/assets/info';
   import { isCmsFolderPath } from '$lib/services/assets/reserved';
-  import {
-    canBrowseSubfolders,
-    getRelativePath,
-    getSubfolders,
-    getTakenNames,
-  } from '$lib/services/assets/subfolders';
+  import { getRelativePath, getSubfolders, getTakenNames } from '$lib/services/assets/subfolders';
   import { selectAssetsView, showContentOverlay } from '$lib/services/contents/editor';
   import { checkDuplicates } from '$lib/services/contents/fields/file/duplicates.svelte';
-  import { hasSameAsset } from '$lib/services/contents/fields/file/helpers';
+  import { findSameUnsavedAsset } from '$lib/services/contents/fields/file/helpers';
   import { createFolderAssetListing } from '$lib/services/contents/fields/file/listing.svelte';
   import { convertFileItemToAsset } from '$lib/services/contents/fields/file/process';
   import { getMediaLibraryOptions } from '$lib/services/integrations/media-libraries';
@@ -52,14 +50,13 @@
   import { normalize } from '$lib/services/search/util';
   import { getApiKey } from '$lib/services/user/api-keys';
   import { env } from '$lib/services/user/env.svelte';
-  import { createPath, getDirName, getGitHash } from '$lib/services/utils/file';
+  import { createPath, getDirName, getGitHash, processUniqueFiles } from '$lib/services/utils/file';
   import { SUPPORTED_IMAGE_TYPES } from '$lib/services/utils/media/image';
 
   /**
    * @import {
    * Asset,
    * AssetLibraryFolderMap,
-   * AssetLibraryFolderMapKey,
    * AssetSubfolder,
    * EntryDraft,
    * InternalLocaleCode,
@@ -193,17 +190,12 @@
       preferredLibraryNames,
     }),
   );
-  const isDefaultLibrary = $derived(libraryName.startsWith('default-'));
-  const selectedFolder = $derived.by(() => {
-    if (!isDefaultLibrary) {
-      return undefined;
-    }
-
-    const key = /** @type {AssetLibraryFolderMapKey} */ (libraryName.replace('default-', ''));
-    const { folder } = assetLibraryFolderMap[key];
-
-    return folder;
-  });
+  /** Key of the selected repository folder in the folder map, if one is selected. */
+  const selectedFolderKey = $derived(getDefaultLibraryFolderKey(libraryName));
+  const isDefaultLibrary = $derived(selectedFolderKey !== undefined);
+  const selectedFolder = $derived(
+    selectedFolderKey === undefined ? undefined : assetLibraryFolderMap[selectedFolderKey].folder,
+  );
   // Existing files are limited to the accepted types, while the files dropped or picked here are
   // only checked once inserted and processed, as a transformation can change their format
   const assetListing = createFolderAssetListing(
@@ -228,7 +220,7 @@
    * through the whole folder instead, listing the matches with their paths.
    */
   const browsingSubfolders = $derived(
-    canBrowseSubfolders(selectedFolder) && targetFolderPath !== undefined && !searchTerms,
+    hasFixedPath(selectedFolder) && targetFolderPath !== undefined && !searchTerms,
   );
   /** Path of the directory being browsed, which is where uploaded files go. */
   const browsedPath = $derived(createPath([targetFolderPath, subfolderPath]));
@@ -268,7 +260,7 @@
   );
   /** Label of the selected folder, at the start of the breadcrumb. */
   const selectedFolderLabel = $derived(
-    selectedFolder?.label || _(`assets_dialog.folder.${libraryName.replace('default-', '')}`),
+    selectedFolder?.label || _(`assets_dialog.folder.${selectedFolderKey}`),
   );
   const isEnabledMediaService = $derived(
     enabledStockAssetProviderEntries.some(
@@ -341,15 +333,22 @@
    * Process a dropped file.
    * @param {File} file File to be processed.
    * @param {boolean} replace Whether the file replaces an existing asset with the same name.
-   * @returns {Promise<Asset | undefined>} Processed asset or `undefined` if the file already
-   * exists.
+   * @returns {Promise<{ asset: Asset, replace: boolean }>} Asset for the file, which is the one
+   * already pending upload if the same file is, and whether it replaces an existing asset.
    */
   const processFile = async (file, replace) => {
     const sha = await getGitHash(file);
     const folder = selectedFolder;
 
-    if (hasSameAsset({ sha, folder, unsavedAssets: assetListing.unsavedAssets })) {
-      return undefined;
+    const pendingAsset = findSameUnsavedAsset({
+      sha,
+      folder,
+      unsavedAssets: assetListing.unsavedAssets,
+    });
+
+    if (pendingAsset) {
+      // The pending file is selected rather than listed twice, and keeps its own way of saving
+      return { asset: pendingAsset, replace: !!pendingAsset.replace };
     }
 
     const asset = await convertFileItemToAsset({
@@ -363,7 +362,7 @@
 
     droppedAssets.push(asset);
 
-    return asset;
+    return { asset, replace };
   };
 
   /**
@@ -385,9 +384,9 @@
       return;
     }
 
-    selectedResources = (await Promise.all(files.map((file) => processFile(file, replace))))
-      .filter((asset) => !!asset)
-      .map((asset) => ({ asset, replace }));
+    selectedResources = getDroppedResources(
+      await processUniqueFiles(files, (file) => processFile(file, replace)),
+    );
   };
 
   /**

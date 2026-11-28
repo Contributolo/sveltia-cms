@@ -377,6 +377,16 @@
  */
 
 /**
+ * What a preview link control shows for a resolved {@link EntryPreviewLink}.
+ * @typedef {object} PreviewLinkControl
+ * @property {boolean} disabled Whether the control is disabled, because the link leads nowhere
+ * worth opening yet.
+ * @property {string} labelKey Key of the localized label, which says where the link goes.
+ * @property {string} [descriptionKey] Key of the localized sentence describing a build that isn’t
+ * finished or has failed, if any.
+ */
+
+/**
  * Options for the `signIn` function on {@link BackendService}.
  * @typedef {object} SignInOptions
  * @property {boolean} auto Whether the sign-in process is automatic.
@@ -449,7 +459,7 @@
  * corresponding pull request, prefixed with the `cms_label_prefix` backend option value.
  * @typedef {'draft' | 'pending_review' | 'pending_publish' | 'pending_deletion'} WorkflowStatus
  * @see https://decapcms.org/docs/editorial-workflows/
- * @see https://sveltiacms.app/en/docs/workflows/editorial#statuses
+ * @see https://sveltiacms.app/docs/workflows/editorial#statuses
  */
 
 /**
@@ -956,8 +966,6 @@
  * defined with the `file` option, as an array of objects.
  * @property {[string, string]} [fmDelimiters] Front matter delimiters.
  * @property {BodyFieldOptions} [bodyField] Body field options for front matter formats.
- * @property {boolean} [yamlQuote] YAML quote configuration. DEPRECATED in favor of the global YAML
- * format options.
  * @property {FileConfig} [indexFile] Configuration for the collection’s special index file, when
  * it has an `extension` or `format` of its own. It shares everything else with the entries,
  * including `fullPathRegEx`, which matches both. Entry collection only.
@@ -1031,7 +1039,7 @@
  * deleted from the folder then. Only set when `true`.
  * @property {boolean} [isAssetCollection] Whether the asset folder is for an asset collection.
  * @see https://decapcms.org/docs/collection-folder/#media-and-public-folder
- * @see https://sveltiacms.app/en/docs/media/internal#configuring-folder-paths
+ * @see https://sveltiacms.app/docs/media/internal#configuring-folder-paths
  */
 
 /**
@@ -1078,8 +1086,9 @@
  * Internal i18n configuration of a collection or collection file.
  * @typedef {object} InternalI18nOptions
  * @property {boolean} i18nEnabled Whether i18n is enabled for the collection or collection file.
- * @property {boolean} [saveAllLocales] Whether to save the entries in all the locales. If `false`,
- * editors will be able to disable the output of non-default locales through the UI.
+ * @property {boolean} [canToggleLocales] Whether editors can enable and disable the non-default
+ * locales of an entry through the UI, which is the case when the `initial_locales` option is set.
+ * Otherwise, the entries are saved in all the locales.
  * @property {InternalLocaleCode[]} allLocales List of all available locales, or `['_default']` if
  * i18n is not enabled.
  * @property {InternalLocaleCode[]} initialLocales Locales to be enabled when creating a new entry
@@ -1124,14 +1133,11 @@
  * string or an object.
  * @typedef {object} InternalSlugOptions
  * @property {string} template Slug template to fill for a new entry. It’s the configured template,
- * the legacy `{{fields._slug}}` tag when the slug is only given with the slug editor, or the
+ * the internal `{{fields._slug}}` tag when the slug is only given with the slug editor, or the
  * identifier field tag by default. An empty string when the slug is numbered automatically.
  * @property {boolean} editorRequired Whether the template takes the slug from the slug editor, in
  * which case the slug editor must be filled in. Otherwise, a filled-in slug editor takes over from
  * the template.
- * @property {boolean} editorValueIsSlug Whether the slug editor’s value is the whole slug. It’s
- * only a part of it with a legacy template that puts the value among other tags, e.g.
- * `{{year}}-{{fields._slug}}`.
  * @property {{ create: boolean, update: boolean }} editable Whether the slug can be edited when an
  * entry is created, and once it has been saved.
  * @property {boolean} localized Whether each locale has a slug editor of its own, and every field
@@ -2014,7 +2020,7 @@
  * @property {string} [key] Target field name.
  * @property {SortOrder} [order] Sort order.
  * @see https://decapcms.org/docs/configuration-options/#sortable_fields
- * @see https://sveltiacms.app/en/docs/collections/entries/views#sorting
+ * @see https://sveltiacms.app/docs/collections/entries/views#sorting
  */
 
 /**
@@ -2025,7 +2031,7 @@
  * @property {string | RegExp | boolean} [pattern] Regular expression matching pattern or exact
  * value. Required unless a comparison operator is defined.
  * @see https://decapcms.org/docs/configuration-options/#view_filters
- * @see https://sveltiacms.app/en/docs/collections/entries/views#filtering
+ * @see https://sveltiacms.app/docs/collections/entries/views#filtering
  */
 
 /**
@@ -2041,7 +2047,7 @@
  * @property {string | RegExp | boolean} [pattern] Regular expression matching pattern or exact
  * value.
  * @see https://decapcms.org/docs/configuration-options/#view_groups
- * @see https://sveltiacms.app/en/docs/collections/entries/views#grouping
+ * @see https://sveltiacms.app/docs/collections/entries/views#grouping
  */
 
 /**
@@ -2283,7 +2289,7 @@
  * default value for a sub-field, injected to avoid a circular dependency between field-type
  * defaults and the centralized `populateDefaultValue` dispatcher.
  * @see https://decapcms.org/docs/dynamic-default-values/
- * @see https://sveltiacms.app/en/docs/ui/content-editor#dynamic-default-values
+ * @see https://sveltiacms.app/docs/ui/content-editor#dynamic-default-values
  */
 
 /**
@@ -2439,8 +2445,9 @@
  */
 
 /**
- * An entry that references another entry through a Relation field, with its references already
- * updated or removed, along with where it lives so its file(s) can be written back.
+ * An entry that references another entry through a Relation field, or an asset, with its
+ * references already updated or removed, along with where it lives so its file(s) can be written
+ * back.
  * @typedef {object} CascadeTarget
  * @property {Entry} entry Updated entry.
  * @property {InternalCollection} collection Collection the entry belongs to.
@@ -2550,6 +2557,8 @@
  * @property {any} [value] Unsupported property value.
  * @property {string} [strKey] The i18n string key for the message. Default:
  * `unsupported_deprecated_option`.
+ * @property {string} [extraStrKey] The i18n string key of the extra message with a link appended to
+ * the message. Default: `compatibility_link`.
  */
 
 /**
