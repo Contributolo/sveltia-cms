@@ -860,6 +860,8 @@ video: Video
 audio: Audio
 document: Dokument
 other: Sonstiges
+# Filter option showing only the assets that no entry uses
+not_used_in_entries: Nicht in Einträgen verwendet
 
 # Toolbar toggles: show/hide panels
 show_assets: Medien anzeigen
@@ -1035,6 +1037,10 @@ deleting_folder_failed: Der Ordner konnte nicht gelöscht werden.
 # Asset Library and asset picker: notice shown when a cloud storage service holds more files than
 # are listed at once
 external_assets_truncated: Auf dem Dienst liegen zu viele Dateien, um alle aufzulisten, daher fehlen einige.
+
+# Asset Library: error shown when the Not Used in Entries filter is on, but the entries using the
+# assets couldn’t be looked up
+checking_asset_usage_failed: Es konnte nicht geprüft werden, welche Dateien in Einträgen verwendet werden. Daher wird keine als unbenutzt angezeigt.
 
 # Edit options menu: button and item labels
 edit_options: Bearbeitungsoptionen
@@ -1904,6 +1910,8 @@ entry_sidebar:
     title: Verlauf
     fetch_failed: Der Verlauf konnte nicht geladen werden.
     no_history: Kein Verlauf vorhanden.
+    # Button next to a commit that opens it on the Git hosting service
+    view_commit: Commit anzeigen
 
   # Backlinks panel: shows entries referencing this entry
   backlinks:
@@ -1921,6 +1929,7 @@ entry_sidebar:
 save_progress:
   preparing: 'Dateien werden vorbereitet: {$done} von {$total}'
   committing: 'Wird auf {$service} gespeichert: {$done} von etwa {$total} Commits'
+  retrying: 'Der Server ist ausgelastet. Neuer Versuch folgt…'
 
 # Entry save error dialog
 saving_entry:
@@ -2667,6 +2676,10 @@ config:
     oauth_no_app_id: Die ID der OAuth-Anwendung ist nicht definiert. Zum Anmelden muss ein Zugriffstoken angegeben werden.
     # Don’t localize `prefix`
     site_library_prefix_template: Die Option `prefix` einer Medienbibliothek enthält Vorlagen-Tags. Diese werden nur auf Feldebene unterstützt, da es auf der obersten Ebene keinen Eintrag gibt, aus dem sie gefüllt werden könnten.
+    # Don’t localize `folders`, `default` and `false`
+    empty_library_folders: Die Option `folders` der Standard-Medienbibliothek ist eine leere Liste, daher wird kein Ordner des Repositorys angeboten. Um die Ablage im Repository abzuschalten, stattdessen `default` auf `false` setzen.
+    # {$key} is the unknown folder name; Don’t localize `folders`, `field`, `entry`, `file`, `collection`, `global` and `assets:`
+    invalid_library_folder: Die Option `folders` der Standard-Medienbibliothek enthält den unbekannten Ordner `{$key}`. Zulässig sind `field`, `entry`, `file`, `collection`, `global` oder `assets:`, gefolgt vom Namen einer Mediensammlung.
     # {$prop} is the unsupported option name that will be ignored
     unsupported_ignored_option: Die Option `{$prop}` wird in Sveltia CMS nicht unterstützt. Sie wird ignoriert.
     # Don’t localize `stages`, `publish_mode`, `editorial_workflow` and {$type}, which is `preview` or `simple`
