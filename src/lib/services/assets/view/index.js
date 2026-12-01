@@ -21,8 +21,10 @@ import { filterAssets } from '$lib/services/assets/view/filter';
 import { groupAssets } from '$lib/services/assets/view/group';
 import { assetListSettings, currentView, initSettings } from '$lib/services/assets/view/settings';
 import { sortAssets } from '$lib/services/assets/view/sort';
+import { UNUSED_LOOKUP_FAILED } from '$lib/services/assets/view/unused';
 import { backend } from '$lib/services/backends';
 import { getRowIndexMap } from '$lib/services/common/view';
+import { allEntries } from '$lib/services/contents';
 import { getCollection, getCollectionLabel } from '$lib/services/contents/collection';
 import { getCollectionFile, getCollectionFileLabel } from '$lib/services/contents/collection/files';
 import { prefs } from '$lib/services/user/prefs.svelte';
@@ -215,10 +217,16 @@ let previousAssetGroups = {};
  * reruns when the conditions it uses have actually changed.
  */
 const sortConditions = createStableDerivedState(() => currentView.current.sort);
+
 /**
- * Filtering conditions of the current view. See {@link sortConditions}.
+ * Filtering conditions of the current view, along with whether to only show the assets no entry
+ * uses. See {@link sortConditions}.
  */
-const filterConditions = createStableDerivedState(() => currentView.current.filter);
+const filterConditions = createStableDerivedState(() => ({
+  filter: currentView.current.filter,
+  unused: !!currentView.current.unused,
+}));
+
 /**
  * Grouping conditions of the current view. See {@link sortConditions}.
  */
@@ -238,7 +246,17 @@ const sortedAssets = createDerivedState(() =>
  * @type {{ readonly current: Asset[] }}
  */
 const filteredAssets = createDerivedState(() =>
-  filterAssets(sortedAssets.current, filterConditions.current),
+  filterAssets(sortedAssets.current, filterConditions.current.filter, {
+    unused: filterConditions.current.unused,
+  }),
+);
+
+/**
+ * Whether the view only shows the assets no entry uses, but they couldn’t be looked up, so none is
+ * shown.
+ */
+export const unusedLookupFailed = createDerivedState(
+  () => filteredAssets.current === UNUSED_LOOKUP_FAILED,
 );
 
 /**
@@ -281,8 +299,14 @@ createRootEffect(() => {
 // copy of the focused asset, e.g. after it’s replaced, has the same path, so the focus stays.
 createRootEffect(() => {
   const assets = listedAssets.current;
-  const filter = filterConditions.current;
+  const { filter, unused } = filterConditions.current;
   const asset = untrack(() => focusedAsset.current);
+
+  // Whether an asset is used depends on the entries, so a change to them, e.g. once remote changes
+  // are fetched, can hide a selected asset too
+  if (unused) {
+    void allEntries.current;
+  }
 
   selectedAssets.current = [];
 
@@ -291,6 +315,7 @@ createRootEffect(() => {
     !filterAssets(
       assets.filter(({ path }) => path === asset.path),
       filter,
+      { unused },
     ).length
   ) {
     focusedAsset.current = undefined;

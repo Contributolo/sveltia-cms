@@ -2,9 +2,9 @@ import { unique } from '@sveltia/utils/array';
 import { isTextFileType } from '@sveltia/utils/file';
 
 import { fetchAllPages, fetchPages } from '$lib/services/backends/git/gitea/api';
-import { fetchRawFile } from '$lib/services/backends/git/gitea/files';
+import { fetchRawFile } from '$lib/services/backends/git/gitea/blobs';
 import { getBranchRepository, getWorkflowRepository } from '$lib/services/backends/git/gitea/fork';
-import { repository } from '$lib/services/backends/git/gitea/repository';
+import { fetchBranchCommit, repository } from '$lib/services/backends/git/gitea/repository';
 import { fetchAPI } from '$lib/services/backends/git/shared/api';
 import { fetchAPIOrUndefined } from '$lib/services/backends/git/shared/api-optional';
 import { toForkPullRequest } from '$lib/services/backends/git/shared/fork';
@@ -92,7 +92,7 @@ export const isSameRepositoryPullRequest = ({ head, base }) =>
  * @param {Record<string, any> | undefined} user User object.
  * @returns {CommitAuthor | undefined} Author, or `undefined` if the user is unknown.
  */
-const parseAuthor = (user) => toCommitAuthor({ ...user, name: user?.full_name });
+export const parseAuthor = (user) => toCommitAuthor({ ...user, name: user?.full_name });
 
 /**
  * Parse a pull request returned by the REST API.
@@ -403,11 +403,7 @@ export const fetchPullRequestFileContents = async (pullRequest) => {
 export const fetchBranchHead = async (branch) => {
   const { branch: name, ...repoPath } = getBranchRepository(branch);
 
-  const result = /** @type {{ commit?: { id?: string } } | undefined} */ (
-    await fetchAPIOrUndefined(getRestBranchPath(repoPath, name))
-  );
-
-  return result?.commit?.id;
+  return (await fetchBranchCommit(name, repoPath))?.id;
 };
 
 /**
@@ -508,6 +504,27 @@ export const updateDraftState = async (pullRequest, isDraft) => {
     method: 'PATCH',
     body: { title: wipTitle.format(title, isDraft) },
   });
+};
+
+/**
+ * Find the open pull request on the configured repository from a branch of the given name that
+ * passes the given check, as a pull request from another repository can have a head branch of the
+ * same name. The open pull requests are listed and matched here, because the lookup by base and
+ * head branch returns a pull request in any state — after an entry has been published and edited
+ * again, that can be the merged one rather than the open one.
+ * @param {string} branch Branch name.
+ * @param {(item: Record<string, any>) => boolean} matches Function to check whether the pull
+ * request is from the branch in question.
+ * @returns {Promise<Record<string, any> | undefined>} Pull request, or `undefined` if none is open
+ * from the branch.
+ * @see https://docs.gitea.com/api/next/#tag/repository/operation/repoListPullRequests
+ */
+export const findOpenPullRequest = async (branch, matches) => {
+  const items = await fetchAllPages(
+    `${getRepositoryPath(repository)}/pulls?state=open&sort=recentupdate`,
+  );
+
+  return items.find((item) => item.head?.ref === branch && matches(item));
 };
 
 /**

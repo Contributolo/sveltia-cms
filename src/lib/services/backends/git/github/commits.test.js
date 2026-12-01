@@ -1,4 +1,5 @@
 import { encodeBase64 } from '@sveltia/utils/file';
+import { sleep } from '@sveltia/utils/misc';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 import { saveProgress } from '$lib/services/backends/commit-progress';
@@ -6,26 +7,38 @@ import {
   commitChanges,
   fetchFileCommits,
   fetchLastCommit,
+  findLandedCommit,
   getNextPayloadSize,
   INITIAL_COMMIT_PAYLOAD_SIZE,
+  isStaleHeadError,
   MAX_COMMIT_PAYLOAD_SIZE,
   MIN_COMMIT_PAYLOAD_SIZE,
+  STALE_HEAD_RECHECK_INTERVAL,
 } from '$lib/services/backends/git/github/commits';
 import { getBranchRepository, getWorkflowRepository } from '$lib/services/backends/git/github/fork';
 import { createGitDataCommit } from '$lib/services/backends/git/github/git-data';
 import { repository } from '$lib/services/backends/git/github/repository';
 import { fetchGraphQL } from '$lib/services/backends/git/shared/api';
+import { SPLIT_COMMIT_COOLDOWN } from '$lib/services/backends/git/shared/commit-split';
 import {
   createCommitMessage,
   signOffCommitMessage,
 } from '$lib/services/backends/git/shared/commits';
 import { repositoryHead } from '$lib/services/backends/git/shared/head';
 import { user } from '$lib/services/user/account.svelte';
+import { getGitHash } from '$lib/services/utils/file';
 import { forkedRepository } from '$lib/services/workflow/open-authoring';
 
 // Mock dependencies
 vi.mock('$lib/services/backends/git/github/fork');
-vi.mock('$lib/services/backends/git/github/git-data');
+vi.mock('$lib/services/backends/git/github/git-data', async (importOriginal) => {
+  const { isSecondaryRateLimitError, RATE_LIMIT_DELAYS } = /** @type {any} */ (
+    await importOriginal()
+  );
+
+  // The rate limit is told and waited for as the real module does
+  return { createGitDataCommit: vi.fn(), isSecondaryRateLimitError, RATE_LIMIT_DELAYS };
+});
 vi.mock('$lib/services/user/account.svelte', () => ({ user: { account: undefined } }));
 vi.mock('$lib/services/backends/git/github/repository');
 vi.mock('$lib/services/backends/git/shared/api');
@@ -42,6 +55,10 @@ vi.mock('@sveltia/i18n', () => ({
 }));
 vi.mock('@sveltia/utils/file', () => ({
   encodeBase64: vi.fn().mockResolvedValue('base64content'),
+}));
+vi.mock('@sveltia/utils/misc', async (importOriginal) => ({
+  .../** @type {any} */ (await importOriginal()),
+  sleep: vi.fn().mockResolvedValue(undefined),
 }));
 
 // Mock global FileReader
@@ -357,31 +374,10 @@ describe('GitHub commits service', () => {
       );
     });
 
-    test('reports a commit refused because the branch has moved', async () => {
+    test('doesn’t look for a landed commit after a request refused outright', async () => {
       repositoryHead.current = 'loaded-head-sha';
 
-      const apiError = new Error('Server responded with an error', {
-        cause: { status: 200, message: 'Expected branch to point to "loaded-head-sha"' },
-      });
-
-      vi.mocked(fetchGraphQL)
-        .mockRejectedValueOnce(apiError)
-        // The head lookup that follows finds a different commit
-        .mockResolvedValueOnce({
-          repository: {
-            ref: { target: { history: { nodes: [{ oid: 'someone-elses-sha', message: '' }] } } },
-          },
-        });
-
-      await expect(
-        commitChanges([], /** @type {any} */ ({ commitType: 'update' })),
-      ).rejects.toThrow('The branch has moved since the site data was loaded.');
-    });
-
-    test('passes any other failure on when the head is where it was expected', async () => {
-      repositoryHead.current = 'loaded-head-sha';
-
-      const apiError = new Error('Server responded with an error', { cause: { status: 500 } });
+      const apiError = new Error('Server responded with an error', { cause: { status: 403 } });
 
       vi.mocked(fetchGraphQL)
         .mockRejectedValueOnce(apiError)
@@ -394,6 +390,49 @@ describe('GitHub commits service', () => {
       await expect(commitChanges([], /** @type {any} */ ({ commitType: 'update' }))).rejects.toBe(
         apiError,
       );
+      // Only the head is looked up, for the check for a moved branch
+      expect(fetchGraphQL).toHaveBeenCalledTimes(2);
+      expect(vi.mocked(fetchGraphQL).mock.calls[1][0]).toContain('history(first: 1)');
+    });
+
+    test('reports a commit refused because the branch has moved', async () => {
+      repositoryHead.current = 'loaded-head-sha';
+
+      const apiError = new Error('Server responded with an error', {
+        cause: { status: 200, message: 'Expected branch to point to "loaded-head-sha"' },
+      });
+
+      vi.mocked(fetchGraphQL)
+        .mockRejectedValueOnce(apiError)
+        // The head lookup that follows finds a commit on top of a different one
+        .mockResolvedValueOnce({
+          repository: {
+            ref: {
+              target: { oid: 'someone-elses-sha', parents: { nodes: [{ oid: 'another-sha' }] } },
+            },
+          },
+        });
+
+      await expect(
+        commitChanges([], /** @type {any} */ ({ commitType: 'update' })),
+      ).rejects.toThrow('The branch has moved since the site data was loaded.');
+      // The head isn’t looked up again
+      expect(fetchGraphQL).toHaveBeenCalledTimes(2);
+    });
+
+    test('passes any other failure on when the head is where it was expected', async () => {
+      repositoryHead.current = 'loaded-head-sha';
+
+      const apiError = new Error('Server responded with an error', { cause: { status: 500 } });
+
+      vi.mocked(fetchGraphQL)
+        .mockRejectedValueOnce(apiError)
+        .mockResolvedValueOnce({ repository: { ref: { target: { oid: 'loaded-head-sha' } } } });
+
+      await expect(commitChanges([], /** @type {any} */ ({ commitType: 'update' }))).rejects.toBe(
+        apiError,
+      );
+      expect(fetchGraphQL).toHaveBeenCalledTimes(2);
     });
 
     test('passes the failure on when the head can’t be looked up afterwards', async () => {
@@ -410,10 +449,13 @@ describe('GitHub commits service', () => {
       );
     });
 
-    test('passes a failure on a workflow branch on without a head lookup', async () => {
+    test('passes a failure on a workflow branch on without checking for a moved branch', async () => {
       const apiError = new Error('Server responded with an error', { cause: { status: 500 } });
 
-      vi.mocked(fetchGraphQL).mockRejectedValueOnce(apiError);
+      vi.mocked(fetchGraphQL)
+        .mockRejectedValueOnce(apiError)
+        // The branch has moved, but not with the commit
+        .mockResolvedValueOnce({ repository: { ref: { target: { oid: 'other' } } } });
 
       await expect(
         commitChanges(
@@ -421,7 +463,7 @@ describe('GitHub commits service', () => {
           /** @type {any} */ ({ commitType: 'update', branch: 'cms/posts/a', headOid: 'known' }),
         ),
       ).rejects.toBe(apiError);
-      expect(fetchGraphQL).toHaveBeenCalledTimes(1);
+      expect(fetchGraphQL).toHaveBeenCalledTimes(2);
     });
 
     test('handles empty changes', async () => {
@@ -752,6 +794,243 @@ describe('GitHub commits service', () => {
     });
   });
 
+  describe('reconciling a commit that landed', () => {
+    const entry = '---\ntitle: A\n---\n';
+    const image = new File(['image'], 'a.jpg');
+    const largeImage = new File([new Uint8Array(10 * 1024 * 1024 + 1)], 'b.jpg');
+
+    const refused = new Error('Server responded with an error', {
+      cause: { status: 200, message: 'Expected branch to point to "head0"' },
+    });
+
+    /**
+     * Get the branch lookup response for a commit with the given properties.
+     * @param {Record<string, any>} [overrides] Properties to replace.
+     * @returns {Promise<Record<string, any>>} Response.
+     */
+    const getLookup = async (overrides = {}) => ({
+      repository: {
+        ref: {
+          target: {
+            oid: 'c1',
+            committedDate: '2026-11-01T12:00:00Z',
+            message: 'Test commit message\r\n\r\nBody',
+            parents: { nodes: [{ oid: 'head0' }] },
+            file_0: { oid: await getGitHash(entry) },
+            file_1: { oid: await getGitHash(image) },
+            file_2: { name: 'b.jpg' },
+            removed_0: null,
+            ...overrides,
+          },
+        },
+      },
+    });
+
+    const args = {
+      owner: 'test-owner',
+      repo: 'test-repo',
+      branch: 'main',
+      expectedHeadOid: 'head0',
+      additions: [
+        { index: 0, path: 'posts/a.md', data: entry, contents: '' },
+        { index: 1, path: 'images/a.jpg', data: image, contents: '' },
+        { index: 2, path: 'images/b.jpg', data: largeImage, contents: '' },
+      ],
+      deletions: [{ path: 'posts/old.md' }, { path: 'posts/a.md' }],
+      message: 'Test commit message\n\nBody',
+    };
+
+    test('takes a refused repeat of a commit that landed for the commit', async () => {
+      repositoryHead.current = 'head0';
+      vi.mocked(fetchGraphQL)
+        .mockRejectedValueOnce(refused)
+        .mockResolvedValueOnce(await getLookup());
+
+      const result = await commitChanges(
+        /** @type {any} */ ([
+          { action: 'create', path: 'posts/a.md', data: entry },
+          { action: 'create', path: 'images/a.jpg', data: image },
+          { action: 'create', path: 'images/b.jpg', data: largeImage },
+          { action: 'delete', path: 'posts/old.md' },
+        ]),
+        /** @type {any} */ ({ commitType: 'create' }),
+      );
+
+      expect(result.sha).toBe('c1');
+      expect(result.date).toEqual(new Date('2026-11-01T12:00:00Z'));
+      expect(result.files['posts/a.md'].sha).toBe(await getGitHash(entry));
+      // A file too large to resolve still gets its SHA, as with the Git Data API
+      expect(result.files['images/b.jpg'].sha).toBe(await getGitHash(largeImage));
+
+      const [query, variables] = vi.mocked(fetchGraphQL).mock.calls[1];
+
+      expect(variables).toEqual({ owner: 'test-owner', repo: 'test-repo', branch: 'main' });
+      expect(query).toContain('file_1: file(path: "images/a.jpg") { oid }');
+      expect(query).toContain('file_2: file(path: "images/b.jpg") { name }');
+      expect(query).toContain('removed_0: file(path: "posts/old.md") { name }');
+    });
+
+    /** GitHub’s refusal of a commit whose expected head the branch no longer points at. */
+    const staleHead = new Error('Server responded with an error', {
+      cause: {
+        status: 200,
+        message: 'Expected branch to point to "head0" but it did not.  Pull and try again.',
+        errors: [{ type: 'STALE_DATA', message: 'Expected branch to point to "head0"' }],
+      },
+    });
+
+    test('looks the branch up again when a replica hasn’t caught up with the commit', async () => {
+      repositoryHead.current = 'head0';
+      vi.mocked(fetchGraphQL)
+        .mockRejectedValueOnce(staleHead)
+        // The first lookup still finds the branch where the commit was to go on top of
+        .mockResolvedValueOnce(await getLookup({ oid: 'head0' }))
+        .mockResolvedValueOnce(await getLookup());
+
+      const result = await commitChanges(
+        /** @type {any} */ ([
+          { action: 'create', path: 'posts/a.md', data: entry },
+          { action: 'create', path: 'images/a.jpg', data: image },
+          { action: 'create', path: 'images/b.jpg', data: largeImage },
+          { action: 'delete', path: 'posts/old.md' },
+        ]),
+        /** @type {any} */ ({ commitType: 'create' }),
+      );
+
+      expect(result.sha).toBe('c1');
+      expect(sleep).toHaveBeenCalledExactlyOnceWith(STALE_HEAD_RECHECK_INTERVAL);
+    });
+
+    test('gives up on a commit refused over a stale head after a few lookups', async () => {
+      repositoryHead.current = 'head0';
+      vi.mocked(fetchGraphQL)
+        .mockRejectedValueOnce(staleHead)
+        .mockResolvedValue(await getLookup({ oid: 'head0' }));
+
+      await expect(
+        commitChanges(
+          /** @type {any} */ ([{ action: 'create', path: 'posts/a.md', data: entry }]),
+          /** @type {any} */ ({ commitType: 'create' }),
+        ),
+      ).rejects.toBe(staleHead);
+      expect(sleep).toHaveBeenCalledTimes(3);
+      // The commit and four lookups, the last of which the check for a moved branch reuses
+      expect(fetchGraphQL).toHaveBeenCalledTimes(5);
+    });
+
+    test('doesn’t look a branch up again after any other failure', async () => {
+      repositoryHead.current = 'head0';
+      vi.mocked(fetchGraphQL)
+        .mockRejectedValueOnce(refused)
+        .mockResolvedValue(await getLookup({ oid: 'head0' }));
+
+      await expect(
+        commitChanges(
+          /** @type {any} */ ([{ action: 'create', path: 'posts/a.md', data: entry }]),
+          /** @type {any} */ ({ commitType: 'create' }),
+        ),
+      ).rejects.toBe(refused);
+      expect(sleep).not.toHaveBeenCalled();
+    });
+
+    test('reports the moved branch when the head lookup fails, as before', async () => {
+      repositoryHead.current = 'head0';
+      vi.mocked(fetchGraphQL)
+        .mockRejectedValueOnce(refused)
+        .mockRejectedValueOnce(new Error('offline'))
+        .mockResolvedValueOnce({
+          repository: {
+            ref: { target: { history: { nodes: [{ oid: 'someone-elses-sha', message: '' }] } } },
+          },
+        });
+
+      await expect(
+        commitChanges([], /** @type {any} */ ({ commitType: 'update' })),
+      ).rejects.toThrow('The branch has moved since the site data was loaded.');
+    });
+
+    test('returns the commit that landed with the intended changes', async () => {
+      vi.mocked(fetchGraphQL).mockResolvedValueOnce(await getLookup());
+
+      const { head, commit } = await findLandedCommit(/** @type {any} */ (args));
+
+      expect(head).toBe('c1');
+      expect(commit).toEqual({
+        oid: 'c1',
+        committedDate: '2026-11-01T12:00:00Z',
+        file_0: { oid: await getGitHash(entry) },
+        file_1: { oid: await getGitHash(image) },
+        file_2: { oid: await getGitHash(largeImage) },
+      });
+
+      // A path that is deleted and added again is checked as an addition
+      expect(vi.mocked(fetchGraphQL).mock.calls[0][0]).not.toContain('removed_1');
+    });
+
+    test.each([
+      ['the branch has not moved', { oid: 'head0' }],
+      ['the commit is on top of another one', { parents: { nodes: [{ oid: 'other' }] } }],
+      ['the commit is a merge', { parents: { nodes: [{ oid: 'head0' }, { oid: 'other' }] } }],
+      ['the commit has no parents', { parents: undefined }],
+      ['the headline differs', { message: 'Update post' }],
+      ['a deleted file is still there', { removed_0: { name: 'old.md' } }],
+      ['an added file is missing', { file_2: null }],
+      ['an added file has other content', { file_1: { oid: 'other' } }],
+    ])('returns no commit when %s', async (_label, overrides) => {
+      vi.mocked(fetchGraphQL).mockResolvedValueOnce(await getLookup(overrides));
+
+      const { head, commit } = await findLandedCommit(/** @type {any} */ (args));
+
+      expect(head).toBe(/** @type {any} */ (overrides).oid ?? 'c1');
+      expect(commit).toBeUndefined();
+    });
+
+    test('returns no head when the branch is gone', async () => {
+      vi.mocked(fetchGraphQL).mockResolvedValueOnce({ repository: { ref: null } });
+
+      expect(await findLandedCommit(/** @type {any} */ (args))).toEqual({ head: null });
+    });
+
+    test('checks a file without data against an empty one', async () => {
+      vi.mocked(fetchGraphQL).mockResolvedValueOnce({
+        repository: {
+          ref: {
+            target: {
+              oid: 'c1',
+              committedDate: '2026-11-01T12:00:00Z',
+              message: 'Test commit message',
+              parents: { nodes: [{ oid: 'head0' }] },
+              file_0: { oid: await getGitHash('') },
+            },
+          },
+        },
+      });
+
+      const { commit } = await findLandedCommit(
+        /** @type {any} */ ({
+          ...args,
+          additions: [{ index: 0, path: 'empty.txt', contents: '' }],
+          deletions: [],
+        }),
+      );
+
+      expect(commit?.oid).toBe('c1');
+    });
+  });
+
+  describe('isStaleHeadError', () => {
+    test('detects a commit refused over a stale head', () => {
+      expect(
+        isStaleHeadError(new Error('x', { cause: { errors: [{ type: 'STALE_DATA' }] } })),
+      ).toBe(true);
+      expect(isStaleHeadError(new Error('x', { cause: { errors: [{ type: 'NOT_FOUND' }] } }))).toBe(
+        false,
+      );
+      expect(isStaleHeadError(new Error('x', { cause: { status: 422 } }))).toBe(false);
+      expect(isStaleHeadError(undefined)).toBe(false);
+    });
+  });
+
   describe('getNextPayloadSize', () => {
     test('targets five seconds of upload at the measured speed', () => {
       // 6 MB in 12 seconds is 0.5 MB a second
@@ -766,6 +1045,86 @@ describe('GitHub commits service', () => {
   });
 
   describe('commitChanges with a large changeset', () => {
+    const halfPayload = 'a'.repeat(MAX_COMMIT_PAYLOAD_SIZE / 2 + 1);
+
+    const imageChanges = /** @type {any[]} */ ([
+      { action: 'create', path: 'images/image1.webp', data: new File(['1'], 'image1.webp') },
+      { action: 'create', path: 'images/image2.webp', data: new File(['2'], 'image2.webp') },
+    ]);
+
+    /**
+     * Get a commit response.
+     * @param {string} oid Commit SHA.
+     * @returns {any} Response.
+     */
+    const committed = (oid) => ({
+      createCommitOnBranch: { commit: { oid, committedDate: '2023-01-01T00:00:00Z' } },
+    });
+
+    const secondaryRateLimit = new Error('Server responded with an error', {
+      cause: { status: 403, message: 'You have exceeded a secondary rate limit.' },
+    });
+
+    test('waits between split commits', async () => {
+      repositoryHead.current = 'loaded-head-sha';
+      vi.mocked(encodeBase64).mockResolvedValue(halfPayload);
+      vi.mocked(fetchGraphQL)
+        .mockResolvedValueOnce(committed('sha-1'))
+        .mockResolvedValueOnce(committed('sha-2'));
+
+      await commitChanges(imageChanges, /** @type {any} */ ({ commitType: 'uploadMedia' }));
+
+      expect(sleep).toHaveBeenCalledExactlyOnceWith(SPLIT_COMMIT_COOLDOWN);
+    });
+
+    test('sends a commit refused by the secondary rate limit again after a long wait', async () => {
+      repositoryHead.current = 'loaded-head-sha';
+      vi.mocked(encodeBase64).mockResolvedValue(halfPayload);
+      vi.mocked(fetchGraphQL)
+        .mockResolvedValueOnce(committed('sha-1'))
+        .mockRejectedValueOnce(secondaryRateLimit)
+        // The branch is checked for someone else’s commit after the refusal
+        .mockResolvedValueOnce({ repository: { ref: { target: { oid: 'sha-1' } } } })
+        .mockResolvedValueOnce(committed('sha-2'));
+
+      const result = await commitChanges(
+        imageChanges,
+        /** @type {any} */ ({ commitType: 'uploadMedia' }),
+      );
+
+      expect(result.sha).toBe('sha-2');
+      expect(vi.mocked(sleep).mock.calls).toEqual([[SPLIT_COMMIT_COOLDOWN], [15_000]]);
+
+      const inputs = vi
+        .mocked(fetchGraphQL)
+        .mock.calls.filter(([query]) => query.includes('createCommitOnBranch'))
+        .map(([, variables]) => /** @type {any} */ (variables).input);
+
+      // The same commit goes on top of the same head
+      expect(inputs).toHaveLength(3);
+      expect(inputs[2]).toEqual(inputs[1]);
+      expect(inputs[2].expectedHeadOid).toBe('sha-1');
+    });
+
+    test('gives up on the secondary rate limit after three retries', async () => {
+      repositoryHead.current = 'loaded-head-sha';
+      vi.mocked(fetchGraphQL).mockImplementation(async (query) => {
+        if (query.includes('createCommitOnBranch')) {
+          throw secondaryRateLimit;
+        }
+
+        return { repository: { ref: { target: { oid: 'loaded-head-sha' } } } };
+      });
+
+      await expect(
+        commitChanges(
+          /** @type {any} */ ([{ action: 'create', path: 'a.md', data: 'a' }]),
+          /** @type {any} */ ({ commitType: 'create' }),
+        ),
+      ).rejects.toThrow(secondaryRateLimit);
+      expect(vi.mocked(sleep).mock.calls).toEqual([[15_000], [30_000], [60_000]]);
+    });
+
     test('commits the changes in several commits, each on top of the previous one', async () => {
       repositoryHead.current = 'loaded-head-sha';
 
@@ -1068,9 +1427,12 @@ describe('GitHub commits service', () => {
 
       vi.mocked(fetchGraphQL).mockImplementation(async (query, variables) => {
         if (!query.includes('createCommitOnBranch')) {
+          const oid = head ?? lastOid;
+
+          // Either the check for a commit that landed, or the last commit lookup
           return {
             repository: {
-              ref: { target: { history: { nodes: [{ oid: head ?? lastOid, message: '' }] } } },
+              ref: { target: { oid, history: { nodes: [{ oid, message: '' }] } } },
             },
           };
         }
@@ -1170,6 +1532,13 @@ describe('GitHub commits service', () => {
         'sha-2',
       ]);
       expect(result.sha).toBe('sha-3');
+      // The branch is looked up once after the failure, by the check for a commit that landed, and
+      // the head it found tells the commit hasn’t landed
+      expect(
+        vi
+          .mocked(fetchGraphQL)
+          .mock.calls.filter(([query]) => !query.includes('createCommitOnBranch')),
+      ).toHaveLength(1);
     });
 
     test('keeps the commits below the size that has timed out for the rest of the save', async () => {
@@ -1361,6 +1730,24 @@ describe('GitHub commits service', () => {
       expect(result.files['images/big.jpg']).toEqual({ sha: 'big-sha', file: big });
     });
 
+    test('leaves a rate limit to the Git Data API, which waits for each request itself', async () => {
+      user.account = /** @type {any} */ ({ commitAuthor: { mode: 'user', ...AUTHOR } });
+      repositoryHead.current = 'head-sha';
+      vi.mocked(createGitDataCommit).mockRejectedValue(
+        new Error('Server responded with an error', { cause: { status: 429 } }),
+      );
+      // The branch is where the save expects it
+      vi.mocked(fetchGraphQL).mockResolvedValue({
+        repository: { ref: { target: { oid: 'head-sha' } } },
+      });
+
+      await expect(
+        commitChanges(CHANGES, /** @type {any} */ ({ commitType: 'create' })),
+      ).rejects.toThrow('Server responded with an error');
+      expect(createGitDataCommit).toHaveBeenCalledOnce();
+      expect(sleep).not.toHaveBeenCalled();
+    });
+
     test('reports a commit refused because the branch has moved', async () => {
       user.account = /** @type {any} */ ({ commitAuthor: { mode: 'user', ...AUTHOR } });
       repositoryHead.current = 'head-sha';
@@ -1370,9 +1757,7 @@ describe('GitHub commits service', () => {
         }),
       );
       vi.mocked(fetchGraphQL).mockResolvedValueOnce({
-        repository: {
-          ref: { target: { history: { nodes: [{ oid: 'someone-elses-sha', message: '' }] } } },
-        },
+        repository: { ref: { target: { oid: 'someone-elses-sha' } } },
       });
 
       await expect(

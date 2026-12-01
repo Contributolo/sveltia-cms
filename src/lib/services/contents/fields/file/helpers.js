@@ -12,7 +12,10 @@ import { TEMPLATE_TAG_REPLACE_REGEX } from '$lib/services/common/template/consta
 import { hasTemplateTags } from '$lib/services/common/template/tags';
 import { createPublicURL, getAssetFolderPaths } from '$lib/services/contents/draft/save/assets';
 import { getSlugs } from '$lib/services/contents/draft/slugs';
-import { isAcceptedFile } from '$lib/services/integrations/media-libraries/default';
+import {
+  getDefaultMediaLibraryOptions,
+  isAcceptedFile,
+} from '$lib/services/integrations/media-libraries/default';
 import { getOrCreate } from '$lib/services/utils/cache';
 import { createPath, getDirName } from '$lib/services/utils/file';
 import { decodeURISafely } from '$lib/services/utils/url';
@@ -26,8 +29,9 @@ import { parseForkBranchName } from '$lib/services/workflow/forks';
  * Entry,
  * EntryDraft,
  * InternalLocaleCode,
- * TypedFieldKeyPath,
+ * MediaFieldLocation,
  * } from '$lib/types/private';
+ * @import { MediaField } from '$lib/types/public';
  */
 
 /**
@@ -67,23 +71,32 @@ const isBelowFolder = ({ internalPath = '' }, parentFolder) =>
  * entry-relative folder, which holds the assets of the entry alone. A folder with template tags,
  * like `{{media_folder}}/{{year}}/{{month}}`, resolves to a folder shared with other entries, which
  * is usually empty for a new entry, so its assets are browsed in Global Assets instead if it’s
- * stored below the global folder; new files still go there, see {@link getDefaultAssetFolder}.
- * @param {object} args Arguments.
- * @param {string} args.collectionName Collection name.
- * @param {string} [args.fileName] File name.
- * @param {string} [args.componentName] Custom editor component name for a field-level asset folder.
- * @param {TypedFieldKeyPath} [args.typedKeyPath] Key path to the field.
- * @param {boolean} [args.isIndexFile] Whether the asset folder is for the special index file used
- * specifically in Hugo. It works only for field-level media folders in an entry collection.
+ * stored below the global folder and Global Assets is offered; new files still go there, see
+ * {@link getDefaultAssetFolder}. The folders left out by the `folders` option of the default media
+ * library are not in the map at all, so files are neither picked from nor uploaded to them.
+ * @param {MediaFieldLocation} location Where the field is.
+ * @param {object} [options] Options.
+ * @param {boolean} [options.allFolders] Whether to include the folders left out by the `folders`
+ * option, which only limits what the user can pick, not where an existing reference resolves.
  * @returns {AssetLibraryFolderMap} Default asset library folder map.
  */
-export const getAssetLibraryFolderMap = ({
-  collectionName,
-  fileName,
-  componentName,
-  typedKeyPath,
-  isIndexFile,
-}) => {
+export const getAssetLibraryFolderMap = (
+  { collectionName, fileName, componentName, typedKeyPath, isIndexFile, fieldConfig },
+  { allFolders = false } = {},
+) => {
+  /** @type {string[] | undefined} */
+  const offeredKeys = allFolders
+    ? undefined
+    : getDefaultMediaLibraryOptions({ fieldConfig: /** @type {MediaField} */ (fieldConfig) }).config
+        .folders;
+
+  /**
+   * Check if a folder is offered by the field.
+   * @param {string} key Key of the folder in the map.
+   * @returns {boolean} Result.
+   */
+  const isOffered = (key) => !offeredKeys || offeredKeys.includes(key);
+
   const fieldAssetFolder = getAssetFolder({
     collectionName,
     fileName,
@@ -108,7 +121,9 @@ export const getAssetLibraryFolderMap = ({
       enabled:
         !!entryAssetFolder &&
         (entryAssetFolder.entryRelative ||
-          (entryAssetFolder.hasTemplateTags && !isBelowFolder(entryAssetFolder, globalFolder))),
+          // A folder with template tags is browsed on its own if Global Assets doesn’t list it
+          (entryAssetFolder.hasTemplateTags &&
+            !(isOffered('global') && isBelowFolder(entryAssetFolder, globalFolder)))),
     },
     file: {
       folder: fileAssetFolder,
@@ -131,7 +146,7 @@ export const getAssetLibraryFolderMap = ({
     }
   });
 
-  return map;
+  return Object.fromEntries(Object.entries(map).filter(([key]) => isOffered(key)));
 };
 
 /**
@@ -155,13 +170,24 @@ export const getDefaultAssetFolder = (folderMap) => {
 };
 
 /**
- * Get the folder the field editor puts a newly picked file in, i.e. The default asset library
- * folder of a File/Image field, so a copy of a file ends up in the same place.
- * @param {Parameters<typeof getAssetLibraryFolderMap>[0]} args Arguments. See
- * {@link getAssetLibraryFolderMap}.
+ * Get the folder the field editor puts a newly picked file in: the default asset library folder of
+ * a File/Image field, so a copy of a file ends up in the same place. It’s one of the folders the
+ * field offers.
+ * @param {MediaFieldLocation} location Where the field is.
  * @returns {AssetFolderInfo | undefined} Folder, or `undefined` if there is no internal folder.
  */
-export const getFieldAssetFolder = (args) => getDefaultAssetFolder(getAssetLibraryFolderMap(args));
+export const getFieldAssetFolder = (location) =>
+  getDefaultAssetFolder(getAssetLibraryFolderMap(location));
+
+/**
+ * Get the folder the field’s relative references resolve against, which is where the field editor
+ * would put a newly picked file if the `folders` media library option didn’t limit the folders
+ * offered. An existing reference may predate the option, so it still points there.
+ * @param {MediaFieldLocation} location Where the field is.
+ * @returns {AssetFolderInfo | undefined} Folder, or `undefined` if there is no internal folder.
+ */
+export const getFieldReferenceFolder = (location) =>
+  getDefaultAssetFolder(getAssetLibraryFolderMap(location, { allFolders: true }));
 
 /**
  * Get the target folder path for a File/Image field.

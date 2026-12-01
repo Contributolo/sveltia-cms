@@ -4,7 +4,6 @@ import { decodeBase64, getPathInfo } from '@sveltia/utils/file';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 import { _resetApiSettings } from '$lib/services/backends/git/gitea/api';
-import { fetchLastCommit } from '$lib/services/backends/git/gitea/commits';
 import {
   getWorkflowRepository,
   initOpenAuthoring,
@@ -15,6 +14,7 @@ import {
   checkBranchAccess,
   checkRepositoryAccess,
   fetchDefaultBranchName,
+  fetchLastCommit,
   repository,
 } from '$lib/services/backends/git/gitea/repository';
 import { fetchAPI } from '$lib/services/backends/git/shared/api';
@@ -30,7 +30,6 @@ import {
   fetchFileContents,
   fetchFileList,
   fetchFiles,
-  fetchRawFile,
   parseFileContents,
 } from './files.js';
 
@@ -45,10 +44,6 @@ vi.mock('$lib/services/backends/root-dir', () => ({ getRootDir: mockGetRootDir }
 vi.mock('@sveltia/utils/file', () => ({
   decodeBase64: vi.fn(),
   getPathInfo: vi.fn(),
-}));
-
-vi.mock('$lib/services/backends/git/gitea/commits', () => ({
-  fetchLastCommit: vi.fn(),
 }));
 
 vi.mock('$lib/services/backends/git/gitea/fork', async () => {
@@ -80,6 +75,7 @@ vi.mock('$lib/services/backends/git/gitea/repository', () => ({
   checkBranchAccess: vi.fn(),
   checkRepositoryAccess: vi.fn(),
   fetchDefaultBranchName: vi.fn(),
+  fetchLastCommit: vi.fn(),
 }));
 
 vi.mock('$lib/services/backends/git/shared/api', () => ({
@@ -1143,58 +1139,6 @@ describe('Gitea Files Service', () => {
         '/repos/test-owner/test-repo/media/release%231/images/photo.jpg',
         { responseType: 'blob' },
       );
-    });
-  });
-
-  describe('fetchRawFile', () => {
-    test('should read the file from the configured branch by default', async () => {
-      vi.mocked(fetchAPI).mockResolvedValue('# Hello');
-
-      await expect(fetchRawFile('content/posts/hello.md')).resolves.toBe('# Hello');
-
-      expect(fetchAPI).toHaveBeenCalledWith(
-        '/repos/test-owner/test-repo/raw/content/posts/hello.md?ref=main',
-        { responseType: 'text' },
-      );
-    });
-
-    test('should read the file from the given branch', async () => {
-      vi.mocked(fetchAPI).mockResolvedValue('# Hello');
-
-      await fetchRawFile('content/posts/hello.md', 'cms/posts/hello');
-
-      expect(fetchAPI).toHaveBeenCalledWith(
-        '/repos/test-owner/test-repo/raw/content/posts/hello.md?ref=cms%2Fposts%2Fhello',
-        { responseType: 'text' },
-      );
-    });
-
-    test('should read a workflow branch from the contributor’s fork', async () => {
-      vi.mocked(getWorkflowRepository).mockReturnValue({ owner: 'me', repo: 'fork' });
-      vi.mocked(fetchAPI).mockResolvedValue('# Hello');
-
-      await fetchRawFile('content/posts/hello.md', 'cms/me/fork/posts/hello');
-
-      expect(fetchAPI).toHaveBeenCalledWith(
-        '/repos/me/fork/raw/content/posts/hello.md?ref=cms%2Fme%2Ffork%2Fposts%2Fhello',
-        { responseType: 'text' },
-      );
-    });
-
-    test('should fall back to an empty ref without a configured branch', async () => {
-      const { branch } = repository;
-
-      repository.branch = undefined;
-      vi.mocked(fetchAPI).mockResolvedValue('# Hello');
-
-      await fetchRawFile('content/posts/hello.md');
-
-      expect(fetchAPI).toHaveBeenCalledWith(
-        '/repos/test-owner/test-repo/raw/content/posts/hello.md?ref=',
-        { responseType: 'text' },
-      );
-
-      repository.branch = branch;
     });
   });
 

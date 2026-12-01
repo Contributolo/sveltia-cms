@@ -1,11 +1,7 @@
 import { stripSlashes } from '@sveltia/utils/string';
 
 import { getTokenPageURL, signIn, signOut } from '$lib/services/backends/git/gitlab/auth';
-import {
-  commitChanges,
-  fetchFileCommits,
-  fetchLastCommit,
-} from '$lib/services/backends/git/gitlab/commits';
+import { commitChanges, fetchFileCommits } from '$lib/services/backends/git/gitlab/commits';
 import {
   BACKEND_LABEL,
   BACKEND_NAME,
@@ -22,13 +18,13 @@ import {
 } from '$lib/services/backends/git/gitlab/deployment';
 import { fetchBlob, fetchDirSHA, fetchFiles } from '$lib/services/backends/git/gitlab/files';
 import {
+  fetchLastCommit,
   getBaseURLs,
   parseProjectPath,
   repository,
 } from '$lib/services/backends/git/gitlab/repository';
 import { checkStatus, STATUS_DASHBOARD_URL } from '$lib/services/backends/git/gitlab/status';
 import workflow from '$lib/services/backends/git/gitlab/workflow';
-import { graphqlVars } from '$lib/services/backends/git/shared/api';
 import { initGitBackend } from '$lib/services/backends/git/shared/init';
 import { cmsConfig } from '$lib/services/config';
 
@@ -87,11 +83,7 @@ export const init = () => {
       graphqlBaseURL: stripSlashes(graphqlApiRoot),
       includeCredentials,
     },
-  });
-
-  Object.assign(graphqlVars, {
-    fullPath: repoPath,
-    branch,
+    queryVars: { fullPath: repoPath, branch },
   });
 
   return repository;

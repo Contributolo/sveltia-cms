@@ -230,6 +230,11 @@
  * @property {string} [graphqlBaseURL] GraphQL API endpoint, e.g. `/api/graphql`.
  * @property {boolean} [includeCredentials] Whether to include credentials (e.g. cookies) in all API
  * and token requests. Corresponds to the `include_credentials` backend config option.
+ * @property {boolean} [pkceOnly] Whether the service only supports the client-side Authorization
+ * Code Flow with PKCE, as Gitea/Forgejo does.
+ * @property {boolean} [detectsPopupClose] Whether the sign-in popup’s `closed` property can be
+ * trusted, so a popup the user closes cancels the sign-in. It can’t on GitLab, whose sign-in page’s
+ * `Cross-Origin-Opener-Policy` makes it read `true` while the popup is still open.
  */
 
 /**
@@ -442,7 +447,7 @@
  * commitChanges Function to save file changes, including additions and deletions, and return the
  * commit hash and a map of committed files.
  * @property {() => Promise<Response>} [triggerDeployment] Function to manually trigger a new
- * deployment on any connected CI/CD provider. GitHub only.
+ * deployment on any connected CI/CD provider. GitHub and GitLab only.
  * @property {() => Promise<string | undefined>} [fetchBranchHeadSHA] Function to resolve the head
  * commit of the configured branch, which is the production deployment target. Git backends only.
  * @property {(targets: DeployTarget[]) => Promise<Record<string, DeployStatus>>} [fetchDeployments]
@@ -577,6 +582,24 @@
  * merged at. Only called for a merged request that is the entry’s.
  * @property {string} [state] Request state in the service’s own terms, e.g. `open`.
  * @property {boolean} [draft] Whether the service considers the request a draft.
+ */
+
+/**
+ * Request opened from a branch in an Open Authoring contributor’s fork, as normalized by a backend
+ * for `toForkBranchEntry`.
+ * @typedef {object} ForkBranchRequest
+ * @property {boolean} merged Whether the request has been merged.
+ * @property {boolean} open Whether the request is open.
+ * @property {boolean} [draft] Whether the service considers the request a draft.
+ * @property {number} [number] Request number.
+ * @property {string} [nodeId] Request ID on the service.
+ * @property {string} [title] Request title as the service gives it.
+ * @property {string} [url] Request URL.
+ * @property {string} [createdAt] Date when the request was created.
+ * @property {string} [updatedAt] Date when the request was last updated.
+ * @property {CommitAuthor} [author] Request author, if the service names one.
+ * @property {WorkflowFile[]} [files] Files changed in the request, if the service reports them
+ * along with it. Only used while the request is open.
  */
 
 /**
@@ -1931,9 +1954,26 @@
  */
 
 /**
+ * Where a field handling files is, which decides the asset folders it offers: a File/Image field,
+ * or a custom field that adds or picks files.
+ * @typedef {object} MediaFieldLocation
+ * @property {string} collectionName Collection name.
+ * @property {string} [fileName] Collection file name, if any.
+ * @property {string} [componentName] Name of the rich text editor component the field is part of,
+ * if any, for a field-level asset folder.
+ * @property {TypedFieldKeyPath} [typedKeyPath] Typed key path to the field.
+ * @property {boolean} [isIndexFile] Whether the entry is the special index file used in Hugo. It
+ * only affects field-level media folders in an entry collection.
+ * @property {Field} [fieldConfig] Field configuration, whose `media_libraries` option can limit the
+ * folders offered. Without it, only the site-level option applies. The field’s own `media_folder`
+ * is found by `typedKeyPath`.
+ */
+
+/**
  * Information about all the default asset library folders and whether these are enabled. The map
  * includes standard folder keys ('field', 'entry', 'file', 'collection', 'global') and dynamic keys
- * for asset collections (e.g., 'assets:icons', 'assets:logos').
+ * for asset collections (e.g., 'assets:icons', 'assets:logos'), except for those left out by the
+ * `folders` option of the default media library.
  * @typedef {Record<string, AssetLibraryFolderMapValue>} AssetLibraryFolderMap
  */
 
@@ -2124,7 +2164,10 @@
  * @property {ViewType} type View type.
  * @property {SortingConditions} [sort] Sorting conditions.
  * @property {FilteringConditions} [filter] Filtering conditions.
- * @property {FilteringConditions[]} [filters] Unused.
+ * @property {FilteringConditions[]} [filters] Not used by the Asset Library, which applies one
+ * filter at a time. Declared so the Filter menu, shared with the entry list, can take either view.
+ * @property {boolean} [unused] Whether to only show the assets no entry uses, along with the
+ * filtering conditions. Repository assets only.
  * @property {GroupingConditions | null} [group] Grouping conditions.
  * @property {Record<string, string[]>} [collapsedGroups] Names of the groups whose assets are
  * hidden, under each grouping condition’s key. See `getGroupingKey()`.

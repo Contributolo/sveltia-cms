@@ -1,6 +1,7 @@
 import { getPathInfo } from '@sveltia/utils/file';
 import { compare, stripSlashes } from '@sveltia/utils/string';
 
+import { ASSET_COLLECTION_FOLDER_KEY_PREFIX } from '$lib/services/assets/folder-keys';
 import { hasTemplateTags } from '$lib/services/common/template/tags';
 import { isConfigReadonly } from '$lib/services/config/readonly';
 import { getValidCollections } from '$lib/services/contents/collection';
@@ -338,7 +339,7 @@ const addAssetCollections = (folders, { assetCollections, globalFolders }) => {
     }
 
     addFolderIfNeeded(folders, {
-      collectionName: `assets:${name}`,
+      collectionName: `${ASSET_COLLECTION_FOLDER_KEY_PREFIX}${name}`,
       // The folder is always relative to the repository root, so a leading `./` changes nothing
       mediaFolder: `/${normalizeFolderPath(_mediaFolder)}`,
       publicFolder: _publicFolder,
@@ -364,8 +365,13 @@ const isAssetFolderReadonly = ({ config, folder, validCollections }) => {
   const { collectionName, fileName, isAssetCollection } = folder;
 
   if (isAssetCollection) {
+    // An asset collection folder is always named after its asset collection, e.g. `assets:icons`
+    const name = /** @type {string} */ (collectionName).slice(
+      ASSET_COLLECTION_FOLDER_KEY_PREFIX.length,
+    );
+
     const collection = config.asset_collections?.find(
-      ({ name }) => `assets:${name}` === collectionName,
+      (assetCollection) => assetCollection.name === name,
     );
 
     return isConfigReadonly({ config, collection });

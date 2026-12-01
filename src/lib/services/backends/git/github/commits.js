@@ -1,26 +1,32 @@
 import { encodeBase64 } from '@sveltia/utils/file';
 
 import { getBranchRepository } from '$lib/services/backends/git/github/fork';
-import { createGitDataCommit } from '$lib/services/backends/git/github/git-data';
+import {
+  createGitDataCommit,
+  isSecondaryRateLimitError,
+  RATE_LIMIT_DELAYS,
+} from '$lib/services/backends/git/github/git-data';
 import { fetchAliasedBatch } from '$lib/services/backends/git/github/graphql';
 import { repository } from '$lib/services/backends/git/github/repository';
 import { fetchGraphQL } from '$lib/services/backends/git/shared/api';
+import { isRefusedBeforeCommit } from '$lib/services/backends/git/shared/commit-errors';
 import { runSplitCommits, sortAdditions } from '$lib/services/backends/git/shared/commit-split';
 import {
   addCommitTrailer,
   assertBranchNotMoved,
   createCommitMessage,
-  createLastCommitError,
   dedupeFileCommits,
   formatPersonTrailer,
   MAX_FILE_COMMITS,
   signOffCommitMessage,
 } from '$lib/services/backends/git/shared/commits';
+import { createLastCommitError } from '$lib/services/backends/git/shared/errors';
 import { checkDirectCommitAllowed } from '$lib/services/backends/git/shared/fork';
 import { repositoryHead } from '$lib/services/backends/git/shared/head';
+import { pollUntil } from '$lib/services/backends/git/shared/poll';
 import { user } from '$lib/services/user/account.svelte';
 import { getBotCoAuthor } from '$lib/services/utils/commit-author';
-import { getByteSize } from '$lib/services/utils/file';
+import { getByteSize, getGitHash } from '$lib/services/utils/file';
 
 /**
  * @import { AdditionsCommitAuthor, CommitOptions, CommitResults } from '$lib/types/private';
@@ -252,6 +258,158 @@ const createGraphQLCommit = async ({
 };
 
 /**
+ * Number of times the branch is looked up again, after the first lookup, when a commit has been
+ * refused over a stale head but the branch still seems to point at it. See
+ * {@link findLandedCommit}.
+ */
+const STALE_HEAD_RECHECKS = 3;
+
+/**
+ * Wait between the lookups of a branch that seems not to have moved, in milliseconds.
+ */
+export const STALE_HEAD_RECHECK_INTERVAL = 1000;
+
+/**
+ * Check if a commit mutation has been refused because the branch no longer points at the expected
+ * head, which GitHub reports as a `STALE_DATA` GraphQL error. A repeat of a commit that has landed
+ * is refused this way, as is a commit made after a colleague’s.
+ * @param {any} ex Error thrown.
+ * @returns {boolean} Result.
+ */
+export const isStaleHeadError = (ex) =>
+  Array.isArray(ex?.cause?.errors) &&
+  ex.cause.errors.some((/** @type {any} */ error) => error?.type === 'STALE_DATA');
+
+/**
+ * Find out whether a commit request that failed has landed after all. A request can fail after
+ * GitHub has made the commit: the response can be lost on the way back, or a gateway can time out
+ * while GitHub is still at it, and a repeat sent after a 502 Bad Gateway is refused, as the branch
+ * no longer points at the expected head. Instead of taking the moved branch for a colleague’s
+ * change, the commit the branch now points at is checked in a single query: it’s taken as the
+ * commit when it sits right on top of the expected head, which GitHub requires of a new commit,
+ * has the same headline, and has every added file with the intended content and every deleted file
+ * gone. GitHub can’t resolve the object ID of a file over {@link MAX_GRAPHQL_BLOB_SIZE}, so such a
+ * file is only checked for its presence.
+ * @param {object} args Arguments.
+ * @param {string} args.owner Repository owner.
+ * @param {string} args.repo Repository name.
+ * @param {string} args.branch Branch name.
+ * @param {string} args.expectedHeadOid Commit the failed commit was to go on top of.
+ * @param {FileAddition[]} args.additions File additions.
+ * @param {{ path: string }[]} args.deletions File deletions.
+ * @param {string} args.message Commit message.
+ * @param {boolean} [args.staleHead] Whether the request was refused because the branch no longer
+ * points at the expected head, in which case a lookup that still finds it there is made again.
+ * @returns {Promise<{ head: string | null, commit?: Record<string, any> }>} Commit the branch
+ * points at, or `null` if the branch is gone, and the commit that has landed with the intended
+ * changes, in the shape {@link createGraphQLCommit} returns, if any.
+ * @see https://github.com/sveltia/sveltia-cms/issues/1202
+ */
+export const findLandedCommit = async ({
+  owner,
+  repo,
+  branch,
+  expectedHeadOid,
+  additions,
+  deletions,
+  message,
+  staleHead = false,
+}) => {
+  const addedPaths = new Set(additions.map(({ path }) => path));
+  const removedPaths = deletions.map(({ path }) => path).filter((path) => !addedPaths.has(path));
+  /**
+   * Check whether the given file’s object ID can be fetched.
+   * @param {FileAddition} addition File addition.
+   * @returns {boolean} Result.
+   */
+  const hasResolvableOid = ({ data }) => getByteSize(data ?? '') <= MAX_GRAPHQL_BLOB_SIZE;
+
+  const fileQuery = [
+    ...additions.map(
+      (addition) =>
+        `file_${addition.index}: file(path: ${JSON.stringify(addition.path)}) ` +
+        `{ ${hasResolvableOid(addition) ? 'oid' : 'name'} }`,
+    ),
+    ...removedPaths.map(
+      (path, index) => `removed_${index}: file(path: ${JSON.stringify(path)}) { name }`,
+    ),
+  ].join(' ');
+
+  const query = `
+    query($owner: String!, $repo: String!, $branch: String!) {
+      repository(owner: $owner, name: $repo) {
+        ref(qualifiedName: $branch) {
+          target {
+            ... on Commit {
+              oid
+              committedDate
+              message
+              parents(first: 2) {
+                nodes {
+                  oid
+                }
+              }
+              ${fileQuery}
+            }
+          }
+        }
+      }
+    }
+  `;
+
+  // A commit refused over a stale head proves the branch has moved, so a branch that still seems to
+  // point at the expected head is read from a replica that hasn’t caught up yet, and read again
+  /** @type {Record<string, any> | undefined} */
+  const target = await pollUntil(
+    async () =>
+      /** @type {any} */ (await fetchGraphQL(query, { owner, repo, branch })).repository?.ref
+        ?.target,
+    (found) => found?.oid !== expectedHeadOid,
+    { attempts: staleHead ? STALE_HEAD_RECHECKS + 1 : 1, interval: STALE_HEAD_RECHECK_INTERVAL },
+  );
+
+  if (!target?.oid || target.oid === expectedHeadOid) {
+    return { head: target?.oid ?? null };
+  }
+
+  const head = target.oid;
+  const parents = /** @type {{ oid: string }[]} */ (target.parents?.nodes ?? []);
+
+  if (
+    parents.length !== 1 ||
+    parents[0].oid !== expectedHeadOid ||
+    // The headline the API gives can be shortened, so it’s taken from the message instead
+    String(target.message).split(/\r?\n/)[0] !== splitCommitMessage(message).headline ||
+    removedPaths.some((_path, index) => !!target[`removed_${index}`])
+  ) {
+    return { head };
+  }
+
+  const hashes = await Promise.all(additions.map(({ data }) => getGitHash(data ?? '')));
+
+  const matched = additions.every((addition, index) => {
+    const file = target[`file_${addition.index}`];
+
+    return !!file && (!hasResolvableOid(addition) || file.oid === hashes[index]);
+  });
+
+  if (!matched) {
+    return { head };
+  }
+
+  // The commit is the one the request was to make, so every file, including one too large to
+  // resolve, has the content that was sent
+  return {
+    head,
+    commit: {
+      oid: head,
+      committedDate: target.committedDate,
+      ...Object.fromEntries(additions.map(({ index }, i) => [`file_${index}`, { oid: hashes[i] }])),
+    },
+  };
+};
+
+/**
  * Create a commit, with the Git Data API when it has to be authored by the given person, or with
  * GraphQL otherwise.
  * @param {object} args Arguments.
@@ -267,19 +425,44 @@ const createGraphQLCommit = async ({
  * Additions.
  * @param {AdditionsCommitAuthor} [args.coAuthor] Person to credit in a `Co-authored-by` trailer,
  * since the author is the app whose token makes the commit.
+ * @param {(head: string | null) => void} [args.onBranchHead] Function called with the commit the
+ * branch was found to point at after the request failed, or `null` if the branch is gone, so the
+ * caller doesn’t have to look it up again.
  * @returns {Promise<Record<string, any>>} Commit, including the new file SHAs aliased as
  * `file_{index}`.
  */
-const createCommit = async ({ onWorkflowBranch, author, coAuthor, ...args }) => {
+const createCommit = async ({ onWorkflowBranch, author, coAuthor, onBranchHead, ...args }) => {
   try {
     return author
       ? await createGitDataCommit({ ...args, author })
       : await createGraphQLCommit({ ...args, coAuthor });
   } catch (ex) {
+    // The commit may have landed even though the request has failed, in which case the save goes
+    // on from there rather than taking the commit for a colleague’s change. A request refused
+    // before it got to the repository hasn’t made the commit
+    const { head, commit } = isRefusedBeforeCommit(ex)
+      ? {}
+      : await findLandedCommit({ ...args, staleHead: isStaleHeadError(ex) }).catch(() => ({
+          head: undefined,
+          commit: undefined,
+        }));
+
+    if (head !== undefined) {
+      onBranchHead?.(head);
+    }
+
+    if (commit) {
+      return commit;
+    }
+
     // GitHub says so in the error message, but the head is looked up rather than the wording
-    // relied upon
-    if (!onWorkflowBranch) {
-      await assertBranchNotMoved(args.expectedHeadOid, fetchLastCommit);
+    // relied upon. The head has just been looked up, unless the lookup has failed. A branch that is
+    // gone is left to the original error
+    if (!onWorkflowBranch && head !== null) {
+      await assertBranchNotMoved(
+        args.expectedHeadOid,
+        head ? async () => ({ hash: head }) : fetchLastCommit,
+      );
     }
 
     throw ex;
@@ -290,7 +473,9 @@ const createCommit = async ({ onWorkflowBranch, author, coAuthor, ...args }) => 
  * Save entries or assets remotely. The changes normally go into a single commit, but a large
  * changeset, typically an entry with many new images, is split into several commits made one after
  * another, with the entry files in the last one. The size of each commit follows the upload speed
- * measured on the previous one, and a commit that times out is retried with fewer files.
+ * measured on the previous one, and a commit that times out is retried with fewer files. The
+ * commits are spaced out by a second, and one refused by the secondary rate
+ * limit is sent again after the waits GitHub asks for before the save fails.
  * @param {FileChange[]} changes File changes to be saved.
  * @param {CommitOptions} options Commit options.
  * @returns {Promise<CommitResults>} Commit results, including the commit SHA and updated file SHAs.
@@ -336,6 +521,12 @@ export const commitChanges = async (changes, options) => {
 
   const message = signOffCommitMessage(createCommitMessage(changes, options));
   let expectedHeadOid = await getExpectedHeadOid(options);
+  /**
+   * Commit the branch was found to point at after the last commit request failed, or `null` if the
+   * branch was gone, or `undefined` if it wasn’t looked up.
+   * @type {string | null | undefined}
+   */
+  let failedCommitHead;
   /** @type {Record<string, any>} */
   const fileShas = {};
 
@@ -353,6 +544,8 @@ export const commitChanges = async (changes, options) => {
      * @returns {Promise<Record<string, any>>} Commit.
      */
     commitGroup: async ({ group, isLast }) => {
+      failedCommitHead = undefined;
+
       const result = await createCommit({
         owner,
         repo,
@@ -364,6 +557,13 @@ export const commitChanges = async (changes, options) => {
         onWorkflowBranch: !!options.branch,
         author,
         coAuthor: commitAuthor,
+        /**
+         * Keep the head the failed commit found, so it isn’t looked up again.
+         * @param {string | null} head Commit the branch points at, or `null` if it’s gone.
+         */
+        onBranchHead: (head) => {
+          failedCommitHead = head;
+        },
       });
 
       Object.assign(fileShas, result);
@@ -376,7 +576,9 @@ export const commitChanges = async (changes, options) => {
      * @returns {Promise<boolean>} Result.
      */
     isBranchUnmoved: async () =>
-      (await fetchLastCommit(options.branch).catch(() => undefined))?.hash === expectedHeadOid,
+      (failedCommitHead !== undefined
+        ? failedCommitHead
+        : (await fetchLastCommit(options.branch).catch(() => undefined))?.hash) === expectedHeadOid,
     /**
      * Take the last commit made as the known head when some of the assets have landed on the
      * configured branch, but the entry hasn’t, so the check before the retry doesn’t load those
@@ -398,6 +600,12 @@ export const commitChanges = async (changes, options) => {
      */
     getNextPayloadSize: ({ groupSize, duration, timedOutSize }) =>
       Math.min(getNextPayloadSize(groupSize, duration), timedOutSize - 1),
+    // A commit refused by the rate limit is sent again after a wait, which GitHub wants to be long.
+    // The commit goes on top of the expected head, so a repeat of one that has landed is refused.
+    // The Git Data API already waits for each request it sends, and makes a single commit
+    isTemporaryFailure: author ? undefined : isSecondaryRateLimitError,
+    retryDelays: RATE_LIMIT_DELAYS,
+    serviceLabel: repository.label,
   });
 
   return {

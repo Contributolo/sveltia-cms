@@ -2,7 +2,10 @@ import { fetchAPI } from '$lib/services/backends/git/shared/api';
 import { fetchAPIOrUndefined } from '$lib/services/backends/git/shared/api-optional';
 import { createLocalizedError } from '$lib/services/backends/git/shared/errors';
 import { pollUntil } from '$lib/services/backends/git/shared/poll';
-import { PULL_REQUEST_DESCRIPTION } from '$lib/services/backends/git/shared/pull-requests';
+import {
+  parseRestPullRequest,
+  PULL_REQUEST_DESCRIPTION,
+} from '$lib/services/backends/git/shared/pull-requests';
 import {
   getRepositoryPath,
   isSameRepository,
@@ -29,9 +32,11 @@ import {
 
 /**
  * @import {
+ * CommitAuthor,
  * CommitOptions,
  * CommitResults,
  * FetchApiOptions,
+ * ForkBranchRequest,
  * ForkRequestState,
  * RepositoryInfo,
  * RepositoryPath,
@@ -524,6 +529,81 @@ export const fetchForkByNameFor = async (repository, options) => {
 };
 
 /**
+ * Build the unpublished entry an Editorial Workflow branch in the contributor’s fork holds, from
+ * the branch head and the request opened from the branch, both normalized by the backend.
+ * @param {object} args Arguments.
+ * @param {string} args.branch Full branch name.
+ * @param {string} [args.headSHA] Commit the branch points at.
+ * @param {string} [args.message] Message of the head commit.
+ * @param {string} [args.committedDate] Date of the head commit.
+ * @param {CommitAuthor} [args.author] Author Git recorded with the head commit.
+ * @param {ForkBranchRequest} [args.request] Request opened from the branch, if any.
+ * @param {(request?: ForkBranchRequest) => string} [args.getTitle] Function to work out the title
+ * from the request that counts, if any. Without a request there’s no title to show, so by default
+ * the head commit’s message stands in. It’s the message the request would be opened with anyway.
+ * @returns {WorkflowPullRequest} Parsed branch. A branch that turns out to hold nothing is dropped
+ * later, once its file list is known.
+ */
+export const toForkBranchEntry = ({
+  branch,
+  headSHA,
+  message,
+  committedDate,
+  author,
+  request,
+  getTitle = (req) => req?.title ?? message ?? '',
+}) => {
+  // A merged request is finished with. Either the branch is simply left over, in which case
+  // comparing it with the configured branch turns up nothing and it drops off the board, or the
+  // contributor has edited the entry again since the merge, which makes it a fresh draft. Carrying
+  // the merged request forward would instead try to reopen it when the entry moves to review
+  const current = request?.merged ? undefined : request;
+  const isOpen = !!current?.open;
+  // A closed request is treated the same as none at all: the contributor took the entry back to the
+  // drafting stage, and moving it forward again reopens the request
+  const inReview = isOpen && !current?.draft;
+
+  return {
+    number: current?.number,
+    nodeId: current?.nodeId,
+    title: getTitle(current),
+    url: current?.url,
+    branch,
+    // The branch head, rather than the request’s: a save compares it with the branch to find out
+    // whether anything has been committed since, and a closed request’s head is stale
+    headSHA,
+    status: inReview ? 'pending_review' : 'draft',
+    createdDate: new Date(/** @type {string} */ (current?.createdAt ?? committedDate)),
+    updatedDate: new Date(/** @type {string} */ (current?.updatedAt ?? committedDate)),
+    // A request names its author, if the service gives one, while a branch on its own only carries
+    // the identity Git recorded with the head commit
+    author: current?.author ?? author,
+    // An open request may already report the files it changes, which saves comparing the branch
+    // with the configured branch to work them out. A closed request is left to the comparison: its
+    // diff is no longer a reliable account of a branch that has moved on since
+    files: (isOpen && current?.files) || [],
+    // Only a maintainer merges, and a contributor is never one
+    canMerge: false,
+  };
+};
+
+/**
+ * Tell whether an Editorial Workflow branch in the contributor’s fork is left over from a merged
+ * request, or holds an entry: see {@link pruneForkBranches}. A merged request whose recorded head
+ * is the commit the branch still points at has nothing left on it.
+ * @param {object} args Arguments.
+ * @param {string} args.branch Full branch name.
+ * @param {string} [args.headSHA] Commit the branch points at.
+ * @param {boolean} [args.merged] Whether the request opened from the branch has been merged.
+ * @param {string} [args.mergedHeadSHA] Commit the merged request was merged at.
+ * @param {() => WorkflowPullRequest} parse Function to parse a branch that isn’t left over.
+ * @returns {{ leftover: string } | { pending: WorkflowPullRequest }} Branch name if it’s left over,
+ * the parsed branch otherwise.
+ */
+export const classifyForkBranch = ({ branch, headSHA, merged, mergedHeadSHA }, parse) =>
+  merged && mergedHeadSHA === headSHA ? { leftover: branch } : { pending: parse() };
+
+/**
  * Go through the Editorial Workflow branches in the contributor’s fork, deleting the ones left
  * over from a merged request and parsing the rest. A merged request whose head the branch still
  * points at has nothing left on it. Tidying it up keeps the fork from collecting a branch per
@@ -639,6 +719,105 @@ export const updateForkStatusWith = async (args) => {
   await applyStatus({ pullRequest, status, state: request?.state, draft: request?.draft });
 
   return { ...pullRequest, status, updatedDate: new Date() };
+};
+
+/**
+ * Open the request that hands an Open Authoring draft over for review. A service refuses a second
+ * request from a branch that already has one open to the same branch, which is what happens when
+ * the entry’s own request wasn’t found when the board was loaded — it sat beyond the page the load
+ * read, or the contributor opened it on the service since — and the entry was taken for a draft.
+ * That request is the entry’s, so it’s taken over and moved to the stage asked for, rather than
+ * reported as a conflict the contributor can do nothing about. The steps are the same on every
+ * service, which supplies the requests that differ.
+ * @param {{ branch: string, title: string, status: WorkflowStatus, description: string }} args
+ * Arguments to open the request with.
+ * @param {object} service Service-specific functions and values.
+ * @param {(args: { branch: string, title: string, status: WorkflowStatus, description: string })
+ * => Promise<WorkflowPullRequest>} service.createRequest Function to open the request.
+ * @param {number} service.existsStatus HTTP status the service refuses a second request with.
+ * @param {(branch: string) => Promise<Record<string, any> | undefined>} service.fetchOpenRequest
+ * Function to find the request open from the contributor’s branch to the configured branch.
+ * @param {(item: Record<string, any>) => boolean} service.isEntryRequest Function to check whether
+ * the request is the contributor’s own.
+ * @param {(item: Record<string, any>) => string} service.getReference Function to get the
+ * reference of the request to show the contributor, e.g. `#1`.
+ * @param {string} service.inUseMessage English message of the error thrown when the request is
+ * someone else’s.
+ * @param {(item: Record<string, any>) => Promise<WorkflowPullRequest>} service.adoptRequest
+ * Function to move the request to the stage asked for, and return it.
+ * @returns {Promise<WorkflowPullRequest>} New or adopted request.
+ * @throws {Error} When the request could not be created, including when the one standing in the
+ * way is someone else’s.
+ * @see https://github.com/sveltia/sveltia-cms/security/advisories/GHSA-p8qh-54q9-2qjx
+ */
+export const createForkRequestWith = async (args, service) => {
+  const { createRequest, existsStatus, fetchOpenRequest, isEntryRequest, getReference } = service;
+
+  try {
+    return await createRequest(args);
+  } catch (/** @type {any} */ ex) {
+    if (ex.cause?.status !== existsStatus) {
+      throw ex;
+    }
+
+    // The branch had no request the CMS found, so one open here either wasn’t found on the load, or
+    // isn’t the contributor’s own
+    const item = await fetchOpenRequest(args.branch).catch(() => undefined);
+
+    // Nothing the CMS can make sense of stands in the way, or the lookup failed, so let the
+    // service’s own refusal stand rather than claiming the entry is in review
+    if (!item) {
+      throw ex;
+    }
+
+    // Someone else opened it from the contributor’s branch, which anyone the fork lets push can do.
+    // Taking it over would put their title on the entry and hand their request to the maintainers
+    // in the contributor’s name, so the contributor is told what’s in the way instead
+    if (!isEntryRequest(item)) {
+      throw createLocalizedError(service.inUseMessage, 'workflow.branch_in_use', {
+        number: getReference(item),
+      });
+    }
+
+    return service.adoptRequest(item);
+  }
+};
+
+/**
+ * Take over a contributor’s pull request found open from the branch, as returned by the GitHub or
+ * Gitea/Forgejo REST API, and move it to the stage asked for, for {@link createForkRequestWith}.
+ * The entry’s title is kept rather than the one the pull request was opened with, which may have
+ * been edited on the service.
+ * @param {Record<string, any>} item Pull request returned by the REST API.
+ * @param {{ branch: string, title: string, status: WorkflowStatus, description: string }} args
+ * Arguments the request was to be opened with.
+ * @param {object} service Service-specific functions and values.
+ * @param {(user: Record<string, any> | undefined) => CommitAuthor | undefined} service.parseAuthor
+ * Function to parse the user who opened the pull request.
+ * @param {(args: { pullRequest: WorkflowPullRequest, status: WorkflowStatus, state?: string,
+ * draft?: boolean }) => Promise<void>} service.applyStatus Function to bring the pull request in
+ * line with the status, given the state it’s in.
+ * @param {Partial<WorkflowPullRequest>} [service.overrides] Properties the service reads off the
+ * pull request differently, e.g. GitHub’s GraphQL node ID.
+ * @returns {Promise<WorkflowPullRequest>} Pull request.
+ */
+export const adoptForkPullRequest = async (
+  item,
+  { branch, title, status, description },
+  { parseAuthor, applyStatus, overrides = {} },
+) => {
+  const pullRequest = parseRestPullRequest(item, {
+    ...overrides,
+    title,
+    branch,
+    status,
+    author: parseAuthor(item.user),
+    description,
+  });
+
+  await applyStatus({ pullRequest, status, state: item.state, draft: item.draft });
+
+  return pullRequest;
 };
 
 /**

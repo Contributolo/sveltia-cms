@@ -1,23 +1,35 @@
+import { getHash } from '@sveltia/utils/crypto';
 import { encodeBase64 } from '@sveltia/utils/file';
 
+import { fetchBlobNodes } from '$lib/services/backends/git/gitlab/blobs';
 import { getBranchRepository, projectIds } from '$lib/services/backends/git/gitlab/fork';
 import {
+  fetchLastCommit,
+  fetchProjectBranchCommit,
   fetchProjectBranchHead,
   getProjectId,
   repository,
 } from '$lib/services/backends/git/gitlab/repository';
-import { fetchAPI, fetchGraphQL } from '$lib/services/backends/git/shared/api';
-import { runSplitCommits, sortAdditions } from '$lib/services/backends/git/shared/commit-split';
+import { fetchAPI } from '$lib/services/backends/git/shared/api';
 import {
-  assertBranchNotMoved,
+  isDeadlineExceeded,
+  isRefusedBeforeCommit,
+  isTooManyRequests,
+} from '$lib/services/backends/git/shared/commit-errors';
+import {
+  createCommitTracker,
+  runSplitCommits,
+  sortAdditions,
+} from '$lib/services/backends/git/shared/commit-split';
+import {
   createCommitMessage,
-  createLastCommitError,
   fetchPerPathCommits,
   MAX_FILE_COMMITS,
   signOffCommitMessage,
 } from '$lib/services/backends/git/shared/commits';
 import { checkDirectCommitAllowed } from '$lib/services/backends/git/shared/fork';
 import { repositoryHead } from '$lib/services/backends/git/shared/head';
+import { pollUntil } from '$lib/services/backends/git/shared/poll';
 import { getOrCreateAsync } from '$lib/services/utils/cache';
 import { getGitHash } from '$lib/services/utils/file';
 import { runConcurrently } from '$lib/services/utils/scheduling';
@@ -25,17 +37,9 @@ import { forkedRepository } from '$lib/services/workflow/open-authoring';
 
 /**
  * @import { CommitOptions, CommitResults, FileChange, FileCommit } from '$lib/types/private';
+ * @import { RepositoryPath } from '$lib/types/private';
  * @import { FileAddition } from '$lib/services/backends/git/shared/commit-split';
- */
-
-/**
- * @typedef {object} FetchLastCommitResponse
- * @property {object} project Project information.
- * @property {object} project.repository Repository information.
- * @property {object} project.repository.tree Tree information.
- * @property {object} project.repository.tree.lastCommit Last commit information.
- * @property {string} project.repository.tree.lastCommit.sha Commit SHA-1 hash.
- * @property {string} project.repository.tree.lastCommit.message Commit message.
+ * @import { BranchCommit } from '$lib/services/backends/git/gitlab/repository';
  */
 
 /**
@@ -44,49 +48,6 @@ import { forkedRepository } from '$lib/services/workflow/open-authoring';
  * @property {string} committed_date Commit date in ISO 8601 format.
  * @property {string[]} [parent_ids] SHA-1 hashes of the parent commits.
  */
-
-const FETCH_LAST_COMMIT_QUERY = `
-  query($fullPath: ID!, $branch: String!) {
-    project(fullPath: $fullPath) {
-      repository {
-        tree(ref: $branch) {
-          lastCommit {
-            sha
-            message
-          }
-        }
-      }
-    }
-  }
-`;
-
-/**
- * Fetch the last commit on the repository.
- * @returns {Promise<{ hash: string, message: string }>} Commit’s SHA-1 hash and message.
- * @throws {Error} When the branch could not be found.
- * @see https://docs.gitlab.com/api/graphql/reference/#tree
- */
-export const fetchLastCommit = async () => {
-  const { repo, branch } = repository;
-
-  const result = /** @type {FetchLastCommitResponse} */ (
-    await fetchGraphQL(FETCH_LAST_COMMIT_QUERY)
-  );
-
-  if (!result.project) {
-    throw createLastCommitError('repository_not_found', { repo });
-  }
-
-  const { lastCommit } = result.project.repository.tree ?? {};
-
-  if (!lastCommit) {
-    throw createLastCommitError('branch_not_found', { repo, branch });
-  }
-
-  const { sha: hash, message } = lastCommit;
-
-  return { hash, message };
-};
 
 /**
  * Largest size of the encoded file contents sent in a single commit request (64 MB). The request
@@ -115,11 +76,234 @@ export const _resetLandedPaths = () => {
 };
 
 /**
+ * Number of times the branch is looked up again, after the first lookup, when a commit request has
+ * timed out within GitLab, which may still be finishing the commit. See {@link findLandedCommit}.
+ */
+const LANDED_COMMIT_RECHECKS = 3;
+
+/**
+ * Wait between the lookups of the branch after a commit request has timed out within GitLab, in
+ * milliseconds.
+ */
+export const LANDED_COMMIT_RECHECK_INTERVAL = 2000;
+
+const FETCH_BLOB_HASHES_QUERY = `
+  query($fullPath: ID!, $branch: String!, $paths: [String!]!) {
+    project(fullPath: $fullPath) {
+      repository {
+        blobs(ref: $branch, paths: $paths) {
+          nodes {
+            path
+            oid
+            lfsOid
+          }
+        }
+      }
+    }
+  }
+`;
+
+/**
  * Check if the given file data is binary, which is sent Base64-encoded.
  * @param {FileChange['data']} data File data.
  * @returns {data is File} Result.
  */
 const isBinary = (data) => data !== undefined && typeof data !== 'string';
+
+/**
+ * Check which of the given files are on the given commit with the given content. A binary file
+ * tracked with Git LFS is stored as a pointer, so it’s matched by the SHA-256 hash of its content,
+ * which the pointer carries, rather than by its Git object ID.
+ * @param {{ path: string, data?: FileChange['data'] }[]} files Files to check. A file without
+ * data is only checked for its existence.
+ * @param {object} args Arguments.
+ * @param {string} args.ref Commit SHA.
+ * @param {RepositoryPath} [args.repoPath] Project holding the commit. Default: the configured
+ * project.
+ * @returns {Promise<{ matched: Set<string>, existing: Set<string> }>} Paths of the files that have
+ * the given content, and paths of all the files that exist on the commit.
+ * @see https://docs.gitlab.com/api/graphql/reference/#repositoryblob
+ */
+export const fetchMatchingFiles = async (files, { ref, repoPath }) => {
+  const { owner, repo } = repoPath ?? repository;
+  const paths = [...new Set(files.map(({ path }) => path))];
+
+  // Looked up in batches like the files on the initial load, which keeps a self-hosted instance
+  // from being sent more than it can take
+  const blobs = /** @type {{ path: string, oid: string, lfsOid?: string | null }[]} */ (
+    await fetchBlobNodes(paths, FETCH_BLOB_HASHES_QUERY, {
+      fullPath: `${owner}/${repo}`,
+      branch: ref,
+    })
+  );
+
+  const blobMap = new Map(blobs.map((blob) => [blob.path, blob]));
+
+  const results = await Promise.all(
+    files.map(async ({ path, data }) => {
+      const blob = blobMap.get(path);
+
+      if (!blob || data === undefined) {
+        return false;
+      }
+
+      if (blob.oid === (await getGitHash(data))) {
+        return true;
+      }
+
+      return (
+        isBinary(data) &&
+        !!blob.lfsOid &&
+        blob.lfsOid === (await getHash(data, { algorithm: 'SHA-256' }))
+      );
+    }),
+  );
+
+  return {
+    matched: new Set(files.filter((_file, index) => results[index]).map(({ path }) => path)),
+    existing: new Set(blobMap.keys()),
+  };
+};
+
+/**
+ * Find out whether a commit request that failed has landed after all. A request can fail after
+ * GitLab has made the commit: the response can be lost on the way back, a gateway can time out
+ * while GitLab is still at it, a repeat sent after a 502 Bad Gateway is refused because the first
+ * request has created the files already, and GitLab answers with `4:Deadline Exceeded` when Gitaly
+ * has taken too long, whether or not the commit is made in the end. Instead of taking the moved
+ * branch for a colleague’s change, the files the commit was to change are checked on the commit
+ * the branch now points at, in a single query: the commit is taken as landed when every file has
+ * the intended content, and every deleted or moved file is gone. After a deadline, Gitaly may
+ * still be making the commit, so a branch that hasn’t moved yet is looked up a few more times.
+ * @param {object} args Arguments.
+ * @param {any} args.ex Error the commit request has failed with.
+ * @param {string} args.branch Branch committed to.
+ * @param {RepositoryPath} [args.repoPath] Project holding the branch. Default: the configured
+ * project.
+ * @param {string | undefined} args.previousHead Commit the branch pointed at before the request.
+ * @param {Record<string, any>[]} args.actions Commit actions sent.
+ * @param {FileAddition[]} args.additions File additions the actions write.
+ * @param {boolean} [args.recheck] Whether to look the branch up a few more times after a deadline
+ * if it hasn’t moved. Default: `true`. A check made again before a retry looks it up only once.
+ * @returns {Promise<{ head?: string | null, commit?: CommitResponse }>} Commit the branch points
+ * at, or `null` if the branch is gone, left out if it hasn’t been looked up; and the commit that
+ * has landed with the intended changes, if any.
+ * @see https://github.com/sveltia/sveltia-cms/issues/1202
+ */
+export const findLandedCommit = async ({
+  ex,
+  branch,
+  repoPath,
+  previousHead,
+  actions,
+  additions,
+  recheck = true,
+}) => {
+  const deadline = isDeadlineExceeded(ex) && recheck;
+
+  // A branch to be created by the commit can’t be told apart from a leftover one, and a request
+  // refused before it gets to the repository, e.g. with 401 Unauthorized or 404 Not Found, hasn’t
+  // made the commit. Anything else, including a server error or a response that can’t be read,
+  // may come after the commit has been made
+  if (!previousHead || isRefusedBeforeCommit(ex, [422])) {
+    return {};
+  }
+
+  /** @type {Map<string, FileChange['data']>} */
+  const dataMap = new Map(additions.map(({ path, data }) => [path, data]));
+  /**
+   * The state each path is to be in once the commit has landed, as the actions are applied in
+   * order: `written` with the given data, `present` with the content it had, or `removed`.
+   * @type {Map<string, { state: 'written' | 'present' | 'removed', data?: FileChange['data'] }>}
+   */
+  const expected = new Map();
+
+  actions.forEach(({ action, file_path: path, previous_path: previousPath, content }) => {
+    if (action === 'delete') {
+      expected.set(path, { state: 'removed' });
+    } else if (action === 'move') {
+      expected.set(previousPath, { state: 'removed' });
+      expected.set(
+        path,
+        content === undefined ? { state: 'present' } : { state: 'written', data: content },
+      );
+    } else {
+      expected.set(path, { state: 'written', data: dataMap.get(path) });
+    }
+  });
+
+  if (!expected.size) {
+    return {};
+  }
+
+  /**
+   * Look the branch up. A failed lookup is kept rather than thrown, so it can be tried again while
+   * Gitaly may still be making the commit.
+   * @returns {Promise<{ commit?: BranchCommit, error?: unknown }>} Commit the branch points at, or
+   * the error the lookup failed with.
+   */
+  const readBranch = async () => {
+    try {
+      return { commit: await fetchProjectBranchCommit(branch, repoPath) };
+    } catch (error) {
+      return { error };
+    }
+  };
+
+  const { commit, error } = await pollUntil(
+    readBranch,
+    (value) => !value.error && value.commit?.id !== previousHead,
+    {
+      attempts: deadline ? LANDED_COMMIT_RECHECKS + 1 : 1,
+      interval: LANDED_COMMIT_RECHECK_INTERVAL,
+    },
+  );
+
+  // The branch can’t be looked up, so the original error stands
+  if (error) {
+    return {};
+  }
+
+  const head = commit?.id ?? null;
+
+  if (!head || head === previousHead) {
+    return { head };
+  }
+
+  try {
+    const { matched, existing } = await fetchMatchingFiles(
+      [...expected].map(([path, { state, data }]) => ({
+        path,
+        data: state === 'written' ? data : undefined,
+      })),
+      { ref: head, repoPath },
+    );
+
+    const landed = [...expected].every(([path, { state }]) => {
+      if (state === 'written') {
+        return matched.has(path);
+      }
+
+      return existing.has(path) === (state === 'present');
+    });
+
+    if (!landed) {
+      return { head };
+    }
+
+    return {
+      head,
+      commit: {
+        id: head,
+        committed_date: /** @type {string} */ (commit?.committed_date),
+        parent_ids: commit?.parent_ids,
+      },
+    };
+  } catch {
+    // The commit can’t be confirmed, so the original error stands
+    return { head };
+  }
+};
 
 /**
  * @typedef {object} CommitActionPlan
@@ -235,6 +419,54 @@ export const buildCommitActions = async ({ changes, landed, lastCommit }) => {
 };
 
 /**
+ * Get the paths of the files a failed save has left behind on the branch that already have the
+ * content they are to be saved with. The retry doesn’t need to save them again: deleting and
+ * creating a file with the same content, as is done for a file that has landed, would make a commit
+ * with no changes. A file whose content has changed since, e.g. an image edited before the retry,
+ * is still saved again.
+ * @param {object} args Arguments.
+ * @param {FileChange[]} args.changes File changes to be saved.
+ * @param {Set<string>} args.landed Paths of the files a failed save has created already.
+ * @param {string | undefined} args.head Commit the branch is expected to point at, which is the
+ * last commit the failed save has made.
+ * @returns {Promise<Set<string>>} Paths. Empty when the files can’t be checked, so they’re saved
+ * again as before.
+ * @see https://github.com/sveltia/sveltia-cms/issues/1203
+ */
+const getUnchangedLandedPaths = async ({ changes, landed, head }) => {
+  const files = changes.filter(
+    ({ action, path }) => (action === 'create' || action === 'update') && landed.has(path),
+  );
+
+  if (!files.length || !head) {
+    return new Set();
+  }
+
+  try {
+    return (await fetchMatchingFiles(files, { ref: head })).matched;
+  } catch {
+    return new Set();
+  }
+};
+
+/**
+ * Get the given commit in the shape of a commit response, for a save that has nothing left to
+ * commit.
+ * @param {string} sha Commit SHA.
+ * @param {RepositoryPath} [repoPath] Project holding the commit. Default: the configured project.
+ * @returns {Promise<CommitResponse>} Commit. Its parent is left out, as it’s not a commit the save
+ * has made.
+ * @see https://docs.gitlab.com/api/commits/#get-a-single-commit
+ */
+const getHeadCommit = async (sha, repoPath) => {
+  const { id, committed_date: committedDate } = /** @type {CommitResponse} */ (
+    await fetchAPI(`/projects/${getProjectId(repoPath)}/repository/commits/${sha}`)
+  );
+
+  return { id, committed_date: committedDate };
+};
+
+/**
  * Save entries or assets remotely. Note that the `commitCreate` GraphQL mutation is broken and
  * images cannot be uploaded properly, so we use the REST API instead. The changes normally go into
  * a single commit, but a large changeset, typically an entry with many new images, is split into
@@ -244,7 +476,10 @@ export const buildCommitActions = async ({ changes, landed, lastCommit }) => {
  * CORS headers. Unlike GitHub, GitLab doesn’t close a request that takes a while to upload, so the
  * commits aren’t sized to the upload speed: each takes up to {@link MAX_COMMIT_PAYLOAD_SIZE}, and a
  * commit that is too large or times out is retried with half of its files, at which size the
- * following commits stay. A changeset of a usual size therefore still makes a single commit.
+ * following commits stay. A changeset of a usual size therefore still makes a single commit. The
+ * commits are spaced out by a second, and one answered with 429 Too Many
+ * Requests, or with `4:Deadline Exceeded` without landing, is sent again a couple of times after a
+ * wait before the save fails.
  * @param {FileChange[]} changes File changes to be saved.
  * @param {CommitOptions} options Commit options.
  * @returns {Promise<CommitResults>} Commit results, including the commit SHA and updated file SHAs.
@@ -279,9 +514,10 @@ export const commitChanges = async (changes, options) => {
   // Files a failed save has left behind, which only the configured branch keeps track of, like the
   // head. A workflow branch is reset from scratch when no merge request comes out of it
   const landed = options.branch ? new Set() : landedPaths;
+  const unchangedPaths = await getUnchangedLandedPaths({ changes, landed, head: expectedHead });
 
   const { queue, addedAgain, getWriteActions, lastActions } = await buildCommitActions({
-    changes,
+    changes: changes.filter(({ path }) => !unchangedPaths.has(path)),
     landed,
     lastCommit,
   });
@@ -296,10 +532,35 @@ export const commitChanges = async (changes, options) => {
   // edited. The project goes by its numeric ID: a path in the request body is taken as is, so the
   // encoded one {@link getProjectId} gives for a request path would name no project at all
   const startProject = fork ? { start_project: projectIds.base } : {};
-  // The commit the branch points at before each commit is made, as far as this save knows
-  let previousHead = expectedHead;
-  /** @type {string | undefined} */
-  let parentSha;
+
+  const tracker = createCommitTracker({
+    // A workflow branch’s head is looked up by the Editorial Workflow service, which knows the
+    // branch
+    expectedHead: options.branch ? undefined : expectedHead,
+    startHead: expectedHead,
+    /**
+     * Look the branch’s head up.
+     * @returns {Promise<string | undefined>} Commit SHA.
+     */
+    fetchBranchHead: () => fetchProjectBranchHead(branch, target),
+    fetchLastCommit,
+    /**
+     * Check whether a commit has been refused over a file changed since. GitLab refuses one with a
+     * 400 Bad Request, like any other invalid request. A deadline isn’t a refusal, though: Gitaly
+     * may still make the commit after the branch has been checked for it, which would then be taken
+     * for a colleague’s change.
+     * @param {any} ex Error.
+     * @returns {boolean} Result.
+     */
+    isRefusal: (ex) => ex?.cause?.status === 400 && !isDeadlineExceeded(ex),
+  });
+
+  /**
+   * Error of an attempt at the current commit that has timed out within GitLab without landing, so
+   * the commit may still land while it’s retried. Cleared once a commit has gone through.
+   * @type {any}
+   */
+  let pendingDeadline;
 
   const response = await runSplitCommits({
     queue,
@@ -313,40 +574,90 @@ export const commitChanges = async (changes, options) => {
      * @returns {Promise<CommitResponse>} Commit.
      */
     commitGroup: async ({ group, isLast, commitCount }) => {
+      const { previousHead } = tracker;
+
+      tracker.startCommit();
+
       const actions = [
         ...group.flatMap(getWriteActions),
         ...(isLast ? [...lastActions, ...addedAgain.flatMap(getWriteActions)] : []),
       ];
 
-      const body = { branch, commit_message: commitMessage, actions };
-
-      // GitLab rejects `start_branch` outright once the branch exists. That’s left to the caller to
-      // sort out, because only the Editorial Workflow service can tell whether the branch is a
-      // leftover to start over from or someone’s work in progress to commit onto. Only the first
-      // commit of a split save creates the branch
-      const result = /** @type {CommitResponse} */ (
-        await fetchAPI(endpoint, {
-          method: 'POST',
-          body:
-            startBranch && !commitCount
-              ? { ...body, start_branch: startBranch, ...startProject }
-              : body,
-          // The commit can be sent again after a transient error: one that has already landed is
-          // refused, as a created file then exists and a changed file has a newer last commit
-          retryable: true,
-        })
-      );
-
-      const parentId = result.parent_ids?.[0];
-
-      // GitLab only checks the files being changed, so a commit can land on top of someone else’s
-      // commit to another file; the caller tells that from the parent. Only the first commit is
-      // expected to have one this save doesn’t know about
-      if (!commitCount || parentId !== previousHead) {
-        parentSha = parentId;
+      // Every file is on the branch already, as a failed save has left them behind, so there is
+      // nothing to commit. A commit without actions would only add an empty commit to the history.
+      // A branch the commit is to create has no head yet, so it’s still created
+      if (!actions.length && previousHead) {
+        return getHeadCommit(previousHead, target);
       }
 
-      previousHead = result.id;
+      const body = { branch, commit_message: commitMessage, actions };
+      const additions = [...group, ...(isLast ? addedAgain : [])];
+      /** @type {CommitResponse | undefined} */
+      let result;
+
+      // An earlier attempt at the commit has failed with a deadline, and the branch has been
+      // checked for the commit then, but Gitaly may have finished it during the wait since, even if
+      // a later attempt has been refused with 429. Sending it again would then be refused, or, for
+      // a file a failed save has left behind, which is deleted and created again, make a commit
+      // with no changes
+      if (pendingDeadline) {
+        ({ commit: result } = await findLandedCommit({
+          ex: pendingDeadline,
+          branch,
+          repoPath: target,
+          previousHead,
+          actions,
+          additions,
+          recheck: false,
+        }));
+      }
+
+      try {
+        // GitLab rejects `start_branch` outright once the branch exists. That’s left to the caller
+        // to sort out, because only the Editorial Workflow service can tell whether the branch is a
+        // leftover to start over from or someone’s work in progress to commit onto. Only the first
+        // commit of a split save creates the branch. Nothing is sent if the commit has landed
+        result ??= /** @type {CommitResponse} */ (
+          await fetchAPI(endpoint, {
+            method: 'POST',
+            body:
+              startBranch && !commitCount
+                ? { ...body, start_branch: startBranch, ...startProject }
+                : body,
+            // The commit can be sent again after a transient error: one that has already landed is
+            // refused, as a created file then exists and a changed file has a newer last commit,
+            // and the refusal is then reconciled with the commit that landed below
+            retryable: true,
+          })
+        );
+      } catch (ex) {
+        // The commit may have landed even though the request has failed, in which case the save
+        // goes on from there rather than taking the commit for a colleague’s change
+        const { head, commit } = await findLandedCommit({
+          ex,
+          branch,
+          repoPath: target,
+          previousHead,
+          actions,
+          additions,
+        });
+
+        tracker.keepFailedHead(head);
+
+        if (!commit) {
+          if (isDeadlineExceeded(ex)) {
+            pendingDeadline = ex;
+          }
+
+          throw ex;
+        }
+
+        result = commit;
+      }
+
+      pendingDeadline = undefined;
+
+      tracker.recordCommit({ sha: result.id, parentSha: result.parent_ids?.[0], commitCount });
 
       if (!isLast) {
         group.forEach(({ path }) => landed.add(path));
@@ -354,41 +665,20 @@ export const commitChanges = async (changes, options) => {
 
       return result;
     },
+    isBranchUnmoved: tracker.isBranchUnmoved,
+    onFailure: tracker.onFailure,
     /**
-     * Check whether the branch is still where it was before the failed commit, so the commit
-     * hasn’t landed. A branch the first commit was to create is still missing then.
-     * @returns {Promise<boolean>} Result.
-     */
-    isBranchUnmoved: async () =>
-      (await fetchProjectBranchHead(branch, target).catch(() => null)) === previousHead,
-    /**
-     * Check the branch, and keep track of the commits made, when a commit has failed.
+     * Check whether a commit has failed temporarily: refused with 429 Too Many Requests before it
+     * got to the repository, or timed out within GitLab with `4:Deadline Exceeded`, which has been
+     * found not to have landed by then. A deadline on a commit the branch can’t be checked for,
+     * like one that creates the branch, isn’t retried: a repeat of a commit that has landed after
+     * all would then fail with another error, while the commit is there.
      * @param {any} ex Error.
-     * @param {{ commitCount: number }} args Number of the commits made.
+     * @returns {boolean} Result.
      */
-    onFailure: async (ex, { commitCount }) => {
-      // The commit the loaded site data, along with the commits this save has made, reflects: the
-      // last of them, unless one has landed on top of someone else’s commit, which the site data
-      // doesn’t reflect yet. The head is then the one the save started from
-      const knownHead = parentSha === expectedHead ? previousHead : expectedHead;
-
-      // GitLab refuses a changed file with a 400 Bad Request, like any other invalid request. A
-      // workflow branch’s head is looked up by the Editorial Workflow service, which knows the
-      // branch
-      if (knownHead && !options.branch && ex.cause?.status === 400) {
-        await assertBranchNotMoved(knownHead, fetchLastCommit);
-      }
-
-      // Some of the assets have landed on the configured branch, but the entry hasn’t. Take the
-      // last commit made as the known head, so the check before the retry doesn’t load those
-      // assets, which would then be saved again under different names. The retry saves them under
-      // the same paths instead, with the same content, along with the entry. A commit on top of
-      // someone else’s is not taken, though: their commit would never be fetched, and the retry,
-      // checking the files against a head that includes their change, would overwrite it
-      if (commitCount && !options.branch) {
-        repositoryHead.current = /** @type {string} */ (knownHead);
-      }
-    },
+    isTemporaryFailure: (ex) =>
+      isTooManyRequests(ex) || (isDeadlineExceeded(ex) && !!tracker.previousHead),
+    serviceLabel: repository.label,
   });
 
   landed.clear();
@@ -405,7 +695,7 @@ export const commitChanges = async (changes, options) => {
   return {
     sha,
     date: new Date(committedDate),
-    parentSha,
+    parentSha: tracker.parentSha,
     files: Object.fromEntries(entries.filter((entry) => !!entry)),
   };
 };

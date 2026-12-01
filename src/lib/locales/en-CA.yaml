@@ -860,6 +860,8 @@ video: Video
 audio: Audio
 document: Document
 other: Other
+# Filter option showing only the assets that no entry uses
+not_used_in_entries: Not Used in Entries
 
 # Toolbar toggles: show/hide panels
 show_assets: Show Assets
@@ -1035,6 +1037,10 @@ deleting_folder_failed: Couldn’t delete the folder.
 # Asset Library and asset picker: notice shown when a cloud storage service holds more files than
 # are listed at once
 external_assets_truncated: There are too many files on the service to list them all, so some of them are left out.
+
+# Asset Library: error shown when the Not Used in Entries filter is on, but the entries using the
+# assets couldn’t be looked up
+checking_asset_usage_failed: Couldn’t check which files are used in entries, so none is shown as unused.
 
 # Edit options menu: button and item labels
 edit_options: Edit Options
@@ -1904,6 +1910,8 @@ entry_sidebar:
     title: History
     fetch_failed: Failed to load history.
     no_history: No history found.
+    # Button next to a commit that opens it on the Git hosting service
+    view_commit: View Commit
 
   # Backlinks panel: shows entries referencing this entry
   backlinks:
@@ -1915,10 +1923,13 @@ entry_sidebar:
 
 # Status shown next to the Save button while an entry with many new files is being saved
 # {$done} and {$total} are the number of files prepared and to prepare, or the number of commits
-# made and the estimated number of commits in all
+# made and the estimated number of commits in all; {$service} is the Git hosting service, e.g.
+# GitHub or GitLab. `retrying` is shown while waiting to send a commit again after the server has
+# turned it down for the time being, e.g. as it’s rate limiting requests
 save_progress:
   preparing: 'Preparing files: {$done} of {$total}'
-  committing: 'Saving to GitHub: {$done} of about {$total} commits'
+  committing: 'Saving to {$service}: {$done} of about {$total} commits'
+  retrying: 'The server is busy. Waiting to try again…'
 
 # Entry save error dialog
 saving_entry:
@@ -2665,6 +2676,10 @@ config:
     oauth_no_app_id: OAuth application ID is not defined. Users are required to provide an access token to sign in.
     # Don’t localize `prefix`
     site_library_prefix_template: The `prefix` option of a media library contains template tags, which are only supported at the field level, as there is no entry to fill them with at the top level.
+    # Don’t localize `folders`, `default` and `false`
+    empty_library_folders: The `folders` option of the default media library is an empty list, so no repository folder is offered. To turn off the repository storage, set `default` to `false` instead.
+    # {$key} is the unknown folder name; Don’t localize `folders`, `field`, `entry`, `file`, `collection`, `global` and `assets:`
+    invalid_library_folder: The `folders` option of the default media library contains an unknown `{$key}` folder. It must be `field`, `entry`, `file`, `collection`, `global`, or `assets:` followed by the name of an asset collection.
     # {$prop} is the unsupported option name that will be ignored
     unsupported_ignored_option: The `{$prop}` option is not supported in Sveltia CMS. It will be ignored.
     # Don’t localize `stages`, `publish_mode`, `editorial_workflow` and {$type}, which is `preview` or `simple`

@@ -12,6 +12,7 @@ import {
   fetchFileSHA,
   fetchPullRequestFileContents,
   fetchPullRequestFileList,
+  findOpenPullRequest,
   isSameRepositoryPullRequest,
   parseForkPullRequest,
   parsePullRequest,
@@ -35,7 +36,6 @@ import {
   assertBranchAtHead,
   commitToNewWorkflowBranch,
   discardPullRequest,
-  findOwnApprovals,
   getParentDirs,
   isPullRequestMerged,
   isSquashMergeEnabled,
@@ -44,6 +44,7 @@ import {
   toChangedFilesWithModes,
   updateLabelledStatus,
   updatePullRequestDescription,
+  withdrawOwnApprovals,
 } from '$lib/services/backends/git/shared/workflow';
 import { runConcurrently } from '$lib/services/utils/scheduling';
 import { encodePathSegments } from '$lib/services/utils/url';
@@ -167,22 +168,12 @@ export const fetchPullRequests = async () =>
 /**
  * Fetch the open pull request from the given branch of the configured repository, whichever branch
  * it goes to. This is asked about a branch the CMS doesn’t know a pull request for, so one found
- * here is a pull request the board doesn’t show. The open pull requests are listed and matched
- * here, because the lookup by base and head branch returns a pull request in any state — after an
- * entry has been published and edited again, that can be the merged one rather than the open one.
+ * here is a pull request the board doesn’t show.
  * @param {string} branch Branch name.
  * @returns {Promise<Record<string, any> | undefined>} Pull request, or `undefined` if none is open
  * from the branch.
- * @see https://docs.gitea.com/api/next/#tag/repository/operation/repoListPullRequests
  */
-const fetchOpenPullRequest = async (branch) => {
-  const items = await fetchAllPages(
-    `${getRepositoryPath(repository)}/pulls?state=open&sort=recentupdate`,
-  );
-
-  // A pull request from a fork can have a head branch of the same name, but it isn’t this branch
-  return items.find((item) => item.head?.ref === branch && isSameRepositoryPullRequest(item));
-};
+const fetchOpenPullRequest = (branch) => findOpenPullRequest(branch, isSameRepositoryPullRequest);
 
 /**
  * Commit the given changes on a workflow branch that no pull request is known for, creating the
@@ -258,8 +249,13 @@ const commitToExistingBranch = async (changes, options, pullRequest) => {
     getBranchRepository,
   });
 
-  // The blob SHAs are read in the repository the branch lives in, where the commit lands
-  return commitChanges(await resolveChangeSHAs(changes, headSHA, branchRepository), options);
+  // The blob SHAs are read in the repository the branch lives in, where the commit lands. The head
+  // goes along, so a commit that lands even though the request fails can be told apart from someone
+  // else’s
+  return commitChanges(await resolveChangeSHAs(changes, headSHA, branchRepository), {
+    ...options,
+    headOid: headSHA,
+  });
 };
 
 /**
@@ -309,21 +305,26 @@ export const approve = (pullRequest) => approvePullRequest(repository, pullReque
  * Withdraw the signed-in user’s approval of the pull request by deleting their approving reviews,
  * which a reviewer may do with their own, while dismissing one takes a repository administrator.
  * @param {WorkflowPullRequest} pullRequest Pull request.
+ * @returns {Promise<void>}
  * @see https://docs.gitea.com/api/next/#tag/repository/operation/repoListPullReviews
  * @see https://docs.gitea.com/api/next/#tag/repository/operation/repoDeletePullReview
  */
-export const withdrawApproval = async (pullRequest) => {
-  const path = `${getPullRequestPath(repository, pullRequest.number)}/reviews`;
-  const reviews = /** @type {Record<string, any>[]} */ (await fetchAllPages(path));
-
-  // A deletion comes back as `204 No Content`, which can’t be parsed as JSON, so the response is
-  // read as text, while a refusal still throws for the caller to report
-  await Promise.all(
-    findOwnApprovals(reviews).map(({ id }) =>
-      fetchAPI(`${path}/${id}`, { method: 'DELETE', responseType: 'text' }),
-    ),
-  );
-};
+export const withdrawApproval = (pullRequest) =>
+  withdrawOwnApprovals(repository, pullRequest, {
+    /**
+     * List the reviews of the pull request, across all pages.
+     * @param {string} path Reviews path.
+     * @returns {Promise<Record<string, any>[]>} Reviews.
+     */
+    listReviews: (path) => /** @type {Promise<Record<string, any>[]>} */ (fetchAllPages(path)),
+    /**
+     * Delete a review. A deletion comes back as `204 No Content`, which can’t be parsed as JSON, so
+     * the response is read as text, while a refusal still throws for the caller to report.
+     * @param {string} path Review path.
+     * @returns {Promise<unknown>} Response.
+     */
+    withdrawReview: (path) => fetchAPI(path, { method: 'DELETE', responseType: 'text' }),
+  });
 
 /**
  * Map of the file statuses the REST API reports to {@link WorkflowChangedFile} ones. A copy adds a

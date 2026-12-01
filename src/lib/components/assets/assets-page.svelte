@@ -20,6 +20,7 @@
   import SecondaryToolbar from '$lib/components/assets/list/secondary-toolbar.svelte';
   import PageContainerMainArea from '$lib/components/common/page-container-main-area.svelte';
   import PageContainer from '$lib/components/common/page-container.svelte';
+  import PaneInfobar from '$lib/components/common/pane-infobar.svelte';
   import NotFound from '$lib/components/global/not-found.svelte';
   import SearchMainArea from '$lib/components/search/search-main-area.svelte';
   import { updateContentFromHashChange } from '$lib/services/app/navigation';
@@ -38,6 +39,7 @@
     folderSummary,
     listedAssets,
     showAssetOverlay,
+    unusedLookupFailed,
   } from '$lib/services/assets/view';
   import { sortKeys } from '$lib/services/assets/view/sort-keys';
   import { env } from '$lib/services/user/env.svelte';
@@ -131,10 +133,17 @@
               selectedItems={selectedAssets}
               totalCount={listedAssets.current.length}
               sortKeys={sortKeys.current}
+              unusedFilter
             />
           {/if}
         {/snippet}
         {#snippet mainContent()}
+          {#if unusedLookupFailed.current}
+            <!-- Otherwise the empty list would look like there were no unused assets -->
+            <PaneInfobar status="error">
+              {_('checking_asset_usage_failed')}
+            </PaneInfobar>
+          {/if}
           <AssetList />
         {/snippet}
         {#snippet secondarySidebar()}

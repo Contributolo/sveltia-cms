@@ -27,8 +27,10 @@ vi.mock('@sveltia/i18n', async () =>
   (await import('$lib/test/i18n')).createI18nMock({ values: true }),
 );
 vi.mock('$lib/services/backends/git/gitea/commits');
-vi.mock('$lib/services/backends/git/gitea/files');
-vi.mock('$lib/services/backends/git/gitea/repository', () => ({
+vi.mock('$lib/services/backends/git/gitea/blobs');
+vi.mock('$lib/services/backends/git/gitea/repository', async (importOriginal) => ({
+  // The real module, so a branch is looked up with its `fetchBranchCommit()`
+  .../** @type {any} */ (await importOriginal()),
   repository: { owner: 'owner', repo: 'repo', branch: 'main' },
 }));
 vi.mock('$lib/services/backends/git/gitea/workflow-fork');
@@ -396,7 +398,8 @@ describe('Gitea Editorial Workflow service', () => {
         );
         expect(commitChanges).toHaveBeenCalledWith(
           [{ action: 'update', path: 'content/posts/hello.md', previousSha: 'head-sha' }],
-          { commitType: 'create', branch: 'cms/posts/hello' },
+          // The head goes along to tell a commit that lands after a failed request from another
+          { commitType: 'create', branch: 'cms/posts/hello', headOid: 'head1' },
         );
         expect(result.pullRequest).toBe(pullRequest);
       });
@@ -427,7 +430,7 @@ describe('Gitea Editorial Workflow service', () => {
         );
         expect(commitChanges).toHaveBeenCalledWith(
           [{ action: 'update', path: 'content/posts/hello.md', previousSha: 'head-sha' }],
-          { commitType: 'create', branch },
+          { commitType: 'create', branch, headOid: 'head1' },
         );
       });
 

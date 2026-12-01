@@ -1,8 +1,8 @@
 import { sleep } from '@sveltia/utils/misc';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 
+import { fetchBlobNodes } from '$lib/services/backends/git/gitlab/blobs';
 import { commitChanges } from '$lib/services/backends/git/gitlab/commits';
-import { fetchBlobNodes } from '$lib/services/backends/git/gitlab/files';
 import { fetchPullRequests as fetchLabelledPullRequests } from '$lib/services/backends/git/gitlab/merge-requests';
 import gitlabWorkflow, {
   approve,
@@ -28,7 +28,7 @@ vi.mock('@sveltia/i18n', async () =>
 );
 vi.mock('@sveltia/utils/misc', () => ({ sleep: vi.fn() }));
 vi.mock('$lib/services/backends/git/gitlab/commits');
-vi.mock('$lib/services/backends/git/gitlab/files');
+vi.mock('$lib/services/backends/git/gitlab/blobs');
 // Only the merge request list is replaced, so the dispatch between the labelled and fork flows can
 // be observed; everything else in the module stays real, as the tests below exercise it
 vi.mock('$lib/services/backends/git/gitlab/merge-requests', async (importOriginal) => ({
@@ -316,6 +316,36 @@ describe('GitLab Editorial Workflow service', () => {
         vi.mocked(fetchAPI)
           .mockResolvedValueOnce(branchResponse('mr-head'))
           .mockResolvedValueOnce(branchResponse('mr-head'));
+        vi.mocked(commitChanges).mockRejectedValue(changedFileError);
+
+        await expect(savePullRequest({ ...args, pullRequest })).rejects.toBe(changedFileError);
+      });
+
+      test('passes a deadline on without checking for a moved branch', async () => {
+        const deadlineExceeded = new Error('Server responded with an error', {
+          cause: { status: 400, message: '4:Deadline Exceeded.' },
+        });
+
+        vi.mocked(fetchAPI).mockResolvedValueOnce(branchResponse('mr-head'));
+        vi.mocked(commitChanges).mockRejectedValue(deadlineExceeded);
+
+        await expect(savePullRequest({ ...args, pullRequest })).rejects.toBe(deadlineExceeded);
+        expect(fetchAPI).toHaveBeenCalledTimes(1);
+      });
+
+      test('passes a refused commit on when the branch is gone', async () => {
+        vi.mocked(fetchAPI)
+          .mockResolvedValueOnce(branchResponse('mr-head'))
+          .mockRejectedValueOnce(new Error('404 Branch Not Found', { cause: { status: 404 } }));
+        vi.mocked(commitChanges).mockRejectedValue(changedFileError);
+
+        await expect(savePullRequest({ ...args, pullRequest })).rejects.toBe(changedFileError);
+      });
+
+      test('passes a refused commit on when the branch can’t be looked up', async () => {
+        vi.mocked(fetchAPI)
+          .mockResolvedValueOnce(branchResponse('mr-head'))
+          .mockRejectedValueOnce(new Error('Failed to send the request'));
         vi.mocked(commitChanges).mockRejectedValue(changedFileError);
 
         await expect(savePullRequest({ ...args, pullRequest })).rejects.toBe(changedFileError);

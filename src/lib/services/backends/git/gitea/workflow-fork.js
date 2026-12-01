@@ -7,12 +7,21 @@ import {
   fetchPullRequestFileContents,
   fetchPullRequestFileList,
   fetchPullRequestHeadRef,
+  findOpenPullRequest,
+  parseAuthor,
   updateDraftState,
   wipTitle,
 } from '$lib/services/backends/git/gitea/pull-requests';
 import { repository } from '$lib/services/backends/git/gitea/repository';
 import { fetchAPI } from '$lib/services/backends/git/shared/api';
-import { pruneForkBranches, updateForkStatusWith } from '$lib/services/backends/git/shared/fork';
+import {
+  adoptForkPullRequest,
+  classifyForkBranch,
+  createForkRequestWith,
+  pruneForkBranches,
+  toForkBranchEntry,
+  updateForkStatusWith,
+} from '$lib/services/backends/git/shared/fork';
 import {
   getPullRequestPath,
   getRepositoryPath,
@@ -27,6 +36,7 @@ import { forkedRepository } from '$lib/services/workflow/open-authoring';
 
 /**
  * @import {
+ * ForkBranchRequest,
  * ForkRequestState,
  * WorkflowFile,
  * WorkflowPullRequest,
@@ -122,39 +132,39 @@ export const fetchForkPullRequestMap = async () => {
 export const parseForkBranch = (node, pullRequest) => {
   const { name: branch, commit } = node;
   const { id: headSHA, message, timestamp, author } = commit;
-  // A merged pull request is finished with. Either the branch is simply left over, in which case
-  // comparing it with the configured branch turns up nothing and it drops off the board, or the
-  // contributor has edited the entry again since the merge, which makes it a fresh draft. Carrying
-  // the merged pull request forward would instead try to reopen it when the entry moves to review
-  const current = pullRequest?.merged ? undefined : pullRequest;
-  const isOpen = current?.state === 'open';
-  // A closed pull request is treated the same as none at all: the contributor took the entry back
-  // to the drafting stage, and moving it forward again reopens the request
-  const inReview = isOpen && !current.draft;
 
-  return {
-    number: current?.number,
-    nodeId: current ? String(current.id) : undefined,
-    // Without a pull request there’s no title to show, so the head commit’s message stands in. It’s
-    // the message the pull request would be opened with anyway. The prefix that marks a work in
-    // progress is dropped, because it’s written back when the entry returns to the drafting stage —
-    // keeping it would leave the pull request a work in progress on the way out of that stage
-    title: wipTitle.strip(current?.title ?? message ?? ''),
-    url: current?.html_url,
+  return toForkBranchEntry({
     branch,
     headSHA,
-    status: inReview ? 'pending_review' : 'draft',
-    createdDate: new Date(current?.created_at ?? timestamp),
-    updatedDate: new Date(current?.updated_at ?? timestamp),
+    message,
+    committedDate: timestamp,
     author: author?.name
       ? { name: author.name, email: author.email ?? '', login: author.username }
       : undefined,
-    // The files are filled in later: an open pull request reports them, while a branch without one
-    // is compared with the configured branch
-    files: [],
-    // Only a maintainer merges, and a contributor is never one
-    canMerge: false,
-  };
+    // The pull request’s files are filled in later: an open pull request reports them, while a
+    // branch without one is compared with the configured branch
+    request: pullRequest && {
+      merged: !!pullRequest.merged,
+      open: pullRequest.state === 'open',
+      draft: pullRequest.draft,
+      number: pullRequest.number,
+      nodeId: String(pullRequest.id),
+      title: pullRequest.title,
+      url: pullRequest.html_url,
+      createdAt: pullRequest.created_at,
+      updatedAt: pullRequest.updated_at,
+    },
+    /**
+     * Work out the title. Without a pull request there’s no title to show, so the head commit’s
+     * message stands in. It’s the message the pull request would be opened with anyway. The prefix
+     * that marks a work in progress is dropped, because it’s written back when the entry returns to
+     * the drafting stage — keeping it would leave the pull request a work in progress on the way
+     * out of that stage.
+     * @param {ForkBranchRequest} [request] Pull request that counts, if any.
+     * @returns {string} Title.
+     */
+    getTitle: (request) => wipTitle.strip(request?.title ?? message ?? ''),
+  });
 };
 
 /**
@@ -222,9 +232,15 @@ export const fetchForkPullRequests = async () => {
     (node) => {
       const pullRequest = pullRequests.get(node.name);
 
-      return pullRequest?.merged && mergedHeads.get(pullRequest.number) === node.commit?.id
-        ? { leftover: node.name }
-        : { pending: parseForkBranch(node, pullRequest) };
+      return classifyForkBranch(
+        {
+          branch: node.name,
+          headSHA: node.commit?.id,
+          merged: !!pullRequest?.merged,
+          mergedHeadSHA: pullRequest && mergedHeads.get(pullRequest.number),
+        },
+        () => parseForkBranch(node, pullRequest),
+      );
     },
     deleteBranch,
   );
@@ -282,6 +298,63 @@ const applyForkStatus = (args) =>
   applyForkPullRequestStatus(args, { repository, updateDraftState });
 
 /**
+ * HTTP status Gitea/Forgejo answers a pull request it won’t create because the head branch already
+ * has one open to the same branch.
+ * @see https://docs.gitea.com/api/next/#tag/repository/operation/repoCreatePullRequest
+ */
+const PULL_REQUEST_EXISTS_STATUS = 409;
+
+/**
+ * Find the pull request open from the contributor’s branch to the configured branch, whoever opened
+ * it. A pull request from another repository can have a head branch of the same name, but it isn’t
+ * from this branch, so it’s left out.
+ * @param {string} branch Branch name.
+ * @returns {Promise<Record<string, any> | undefined>} Pull request returned by the REST API.
+ */
+const fetchOpenForkPullRequest = (branch) =>
+  findOpenPullRequest(
+    branch,
+    (item) =>
+      isSameRepository(item.head?.repo?.full_name, getWorkflowRepository()) &&
+      item.base?.ref === repository.branch,
+  );
+
+/**
+ * Open the pull request that hands an Open Authoring draft over for review, taking over the one
+ * already open from the branch: see {@link createForkRequestWith}. The contributor may have opened
+ * one on the instance since the board was loaded.
+ * @param {object} args Arguments.
+ * @param {string} args.branch Workflow branch name.
+ * @param {string} args.title Pull request title.
+ * @param {WorkflowStatus} args.status Status to open the pull request with.
+ * @param {string} args.description Description to open the pull request with.
+ * @returns {Promise<WorkflowPullRequest>} New or adopted pull request.
+ * @throws {Error} When the pull request could not be created, including when the one standing in
+ * the way is someone else’s.
+ */
+export const createForkPullRequest = async (args) =>
+  createForkRequestWith(args, {
+    createRequest: createPullRequest,
+    existsStatus: PULL_REQUEST_EXISTS_STATUS,
+    fetchOpenRequest: fetchOpenForkPullRequest,
+    isEntryRequest: isForkPullRequest,
+    /**
+     * Get the reference of the pull request to show the contributor.
+     * @param {Record<string, any>} item Pull request.
+     * @returns {string} Reference.
+     */
+    getReference: (item) => `#${item.number}`,
+    inUseMessage: 'The workflow branch is in use by another pull request.',
+    /**
+     * Move the pull request to the stage asked for.
+     * @param {Record<string, any>} item Pull request returned by the REST API.
+     * @returns {Promise<WorkflowPullRequest>} Pull request.
+     */
+    adoptRequest: (item) =>
+      adoptForkPullRequest(item, args, { parseAuthor, applyStatus: applyForkStatus }),
+  });
+
+/**
  * Move an Open Authoring entry between the drafting and review stages. A contributor can’t label a
  * pull request on a repository they don’t have access to, so the stage is recorded in the pull
  * request itself: a draft is a branch with no pull request, or one that’s still a work in
@@ -298,7 +371,7 @@ export const updateForkStatus = async (pullRequest, status) =>
     pullRequest,
     status,
     requestKey: 'number',
-    createRequest: createPullRequest,
+    createRequest: createForkPullRequest,
     fetchRequest: fetchForkRequestState,
     applyStatus: applyForkStatus,
     fetchBranchHead,

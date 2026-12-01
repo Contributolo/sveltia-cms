@@ -1,15 +1,17 @@
-import { clearSaveProgress, reportCommits } from '$lib/services/backends/commit-progress';
+import { sleep } from '@sveltia/utils/misc';
+
+import {
+  clearSaveProgress,
+  reportCommits,
+  reportRetry,
+} from '$lib/services/backends/commit-progress';
+import { isUploadFailure } from '$lib/services/backends/git/shared/commit-errors';
+import { assertBranchNotMoved } from '$lib/services/backends/git/shared/commits';
+import { repositoryHead } from '$lib/services/backends/git/shared/head';
 
 /**
  * @import { FileChange } from '$lib/types/private';
  */
-
-/**
- * HTTP statuses the Git hosting service, or a proxy in front of it, answers a request with when it
- * has taken too long or is too large: 408 Request Timeout, 413 Content Too Large, 499 Client Closed
- * Request, 502 Bad Gateway and 504 Gateway Timeout.
- */
-const UPLOAD_FAILURE_STATUSES = [408, 413, 499, 502, 504];
 
 /**
  * A file addition in a commit, along with the change it comes from.
@@ -81,15 +83,44 @@ export const estimateRemainingCommits = (queue, payloadSize) =>
   Math.max(1, Math.ceil(getPayloadSize(queue) / payloadSize));
 
 /**
- * Check if a commit request has failed because it took too long or was too large, which the
- * browser typically reports as a network error, as the answer of the service, or the proxy in front
- * of it, comes without CORS headers.
- * @param {any} ex Error thrown.
- * @returns {boolean} Result.
+ * Waits before each retry of a commit that has failed temporarily, e.g. with 429 Too Many
+ * Requests, in milliseconds: 2 seconds before the first retry and 4 before the second, so a commit
+ * is sent three times at most. The count starts over after every commit that goes through, so a
+ * long save that is rate limited now and then isn’t given up early.
+ * @see https://github.com/sveltia/sveltia-cms/issues/1206
  */
-export const isUploadFailure = (ex) =>
-  ex?.message === 'Failed to send the request' ||
-  UPLOAD_FAILURE_STATUSES.includes(ex?.cause?.status);
+export const DEFAULT_COMMIT_RETRY_DELAYS = [2000, 4000];
+
+/**
+ * Wait between two commits of a split save, in milliseconds, so the service isn’t sent one commit
+ * right after another. A loaded GitLab instance answers a commit sent right after another with 429
+ * Too Many Requests or `4:Deadline Exceeded` more often than not, a Gitea/Forgejo instance can sit
+ * behind a proxy with a rate limit, and GitHub asks for at least a second between requests that
+ * create content, or it may answer with its secondary rate limit.
+ * @see https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api#avoid-concurrent-requests
+ * @see https://github.com/sveltia/sveltia-cms/issues/1206
+ */
+export const SPLIT_COMMIT_COOLDOWN = 1000;
+
+/**
+ * Longest wait the service can ask for before a commit is sent again, in milliseconds. A commit it
+ * asks to send again later than that isn’t retried, as the wait would look like a hang.
+ */
+export const MAX_COMMIT_RETRY_DELAY = 60 * 1000;
+
+/**
+ * Get how long to wait before sending a commit again after it has failed temporarily: the given
+ * wait, or longer if the service asks for more with a `Retry-After` header.
+ * @param {any} ex Error the commit has failed with. Its `cause` can carry the `retryAfter` delay,
+ * in milliseconds, the service has asked for.
+ * @param {number} backoff Wait planned for the retry, in milliseconds.
+ * @returns {number} Delay in milliseconds.
+ */
+export const getCommitRetryDelay = (ex, backoff) => {
+  const retryAfter = ex?.cause?.retryAfter;
+
+  return typeof retryAfter === 'number' ? Math.max(backoff, retryAfter) : backoff;
+};
 
 /**
  * Commit the given file additions in groups, each on top of the previous one, reporting the
@@ -97,7 +128,9 @@ export const isUploadFailure = (ex) =>
  * additions, so a changeset with only deletions is still committed. A group that fails to upload
  * as it’s too large or takes too long is put back and retried with half of its files, provided the
  * branch is still where it was, so the commit hasn’t landed; the following commits stay below the
- * size that failed.
+ * size that failed. A group that fails temporarily, e.g. as the service is rate limiting the
+ * requests, is sent again at the same size after each of the given waits in turn; the service can
+ * also be given a break between commits.
  * @template R
  * @param {object} args Arguments.
  * @param {FileAddition[]} args.queue Additions to be committed in order. Modified in place.
@@ -112,6 +145,16 @@ export const isUploadFailure = (ex) =>
  * @param {(args: { groupSize: number, duration: number, timedOutSize: number }) => number}
  * [args.getNextPayloadSize] Function to size the next commit from the last one, which took the
  * given time in milliseconds. By default, the size stays the same.
+ * @param {(ex: any) => boolean} [args.isTemporaryFailure] Function to check whether a commit has
+ * failed temporarily, and hasn’t landed, so it can be sent again as is after a wait. By default, no
+ * failure is.
+ * @param {number[]} [args.retryDelays] Time to wait before each retry of a commit that has failed
+ * temporarily, in milliseconds, which also sets how many times in a row it’s retried. Default:
+ * {@link DEFAULT_COMMIT_RETRY_DELAYS}.
+ * @param {number} [args.cooldown] Time to wait between two commits, in milliseconds. Default:
+ * {@link SPLIT_COMMIT_COOLDOWN}.
+ * @param {string} [args.serviceLabel] Name of the Git hosting service, e.g. `GitHub`, which the
+ * progress reported names.
  * @returns {Promise<R>} Result of the last commit.
  * @throws {Error} When a commit fails.
  */
@@ -122,18 +165,28 @@ export const runSplitCommits = async ({
   isBranchUnmoved,
   onFailure,
   getNextPayloadSize,
+  isTemporaryFailure,
+  retryDelays = DEFAULT_COMMIT_RETRY_DELAYS,
+  cooldown = SPLIT_COMMIT_COOLDOWN,
+  serviceLabel,
 }) => {
   let payloadSize = initialPayloadSize;
   // Smallest payload that has failed, which the following commits stay below
   let timedOutSize = Infinity;
   let commitCount = 0;
+  // Number of times in a row the current commit has failed temporarily
+  let failureCount = 0;
   /** @type {R} */
   let result = /** @type {any} */ (undefined);
 
   try {
     do {
       // The files still waiting, at the current commit size, make up the commits yet to be made
-      reportCommits(commitCount, commitCount + estimateRemainingCommits(queue, payloadSize));
+      reportCommits(
+        commitCount,
+        commitCount + estimateRemainingCommits(queue, payloadSize),
+        serviceLabel,
+      );
 
       const group = takeAdditions(queue, payloadSize);
       const isLast = !queue.length;
@@ -144,11 +197,27 @@ export const runSplitCommits = async ({
         // eslint-disable-next-line no-await-in-loop
         result = await commitGroup({ group, isLast, commitCount });
       } catch (ex) {
+        if (isTemporaryFailure?.(ex) && failureCount < retryDelays.length) {
+          const delay = getCommitRetryDelay(ex, retryDelays[failureCount]);
+
+          if (delay <= MAX_COMMIT_RETRY_DELAY) {
+            failureCount += 1;
+            queue.unshift(...group);
+            reportRetry();
+            // eslint-disable-next-line no-await-in-loop
+            await sleep(delay);
+            // eslint-disable-next-line no-continue
+            continue;
+          }
+        }
+
         // eslint-disable-next-line no-await-in-loop
         if (group.length > 1 && isUploadFailure(ex) && (await isBranchUnmoved())) {
           queue.unshift(...group);
           timedOutSize = Math.min(timedOutSize, groupSize);
           payloadSize = Math.floor(groupSize / 2);
+          // The smaller group is a commit of its own, which gets its own attempts
+          failureCount = 0;
           // eslint-disable-next-line no-continue
           continue;
         }
@@ -160,6 +229,7 @@ export const runSplitCommits = async ({
       }
 
       commitCount += 1;
+      failureCount = 0;
 
       if (getNextPayloadSize) {
         payloadSize = getNextPayloadSize({
@@ -168,10 +238,153 @@ export const runSplitCommits = async ({
           timedOutSize,
         });
       }
+
+      if (queue.length && cooldown) {
+        // eslint-disable-next-line no-await-in-loop
+        await sleep(cooldown);
+      }
     } while (queue.length);
   } finally {
     clearSaveProgress();
   }
 
   return result;
+};
+
+/**
+ * Keep track of the commits of a split save on a service that makes a commit on whatever the
+ * branch points at, checking only the files being changed, like GitLab and Gitea/Forgejo do: the
+ * commit each one goes on top of, the parent the caller tells a colleague’s commit from, and the
+ * head found after a request has failed. The tracker supplies {@link runSplitCommits} with the
+ * check of the branch after a failure, and with what to do when a commit fails for good.
+ * @param {object} args Arguments.
+ * @param {string | undefined} args.expectedHead Commit the loaded site data reflects, on the
+ * configured branch. `undefined` on a workflow branch, which the Editorial Workflow service guards
+ * instead.
+ * @param {string | undefined} args.startHead Commit the branch points at before the first commit,
+ * or `undefined` for a branch the first commit is to create.
+ * @param {() => Promise<string | undefined>} args.fetchBranchHead Function to look the branch’s
+ * head up, `undefined` if the branch doesn’t exist.
+ * @param {() => Promise<{ hash: string }>} args.fetchLastCommit Function to fetch the configured
+ * branch’s last commit, for a check that has no head to go on.
+ * @param {(ex: any) => boolean} args.isRefusal Function to check whether a commit has been refused
+ * because a file being changed has been changed by someone else, in which case the branch is
+ * checked for a colleague’s commit.
+ * @returns {{
+ * previousHead: string | undefined,
+ * parentSha: string | undefined,
+ * startCommit: () => void,
+ * keepFailedHead: (head: string | null | undefined) => void,
+ * recordCommit: (args: { sha: string, parentSha?: string, commitCount: number }) => void,
+ * isBranchUnmoved: () => Promise<boolean>,
+ * onFailure: (ex: any, args: { commitCount: number }) => Promise<void>,
+ * }} Tracker.
+ */
+export const createCommitTracker = ({
+  expectedHead,
+  startHead,
+  fetchBranchHead,
+  fetchLastCommit,
+  isRefusal,
+}) => {
+  /** @type {string | undefined} */
+  let previousHead = startHead;
+  /** @type {string | undefined} */
+  let parentSha;
+  /**
+   * Commit the branch was found to point at after the last commit request failed, or `null` if the
+   * branch was gone, or `undefined` if it wasn’t looked up.
+   * @type {string | null | undefined}
+   */
+  let failedCommitHead;
+
+  return {
+    /**
+     * Get the commit the branch points at before the next commit is made, as far as the save knows.
+     * @returns {string | undefined} Commit SHA.
+     */
+    get previousHead() {
+      return previousHead;
+    },
+    /**
+     * Get the parent of the commits made, if it’s not one the save knows about.
+     * @returns {string | undefined} Commit SHA.
+     */
+    get parentSha() {
+      return parentSha;
+    },
+    /**
+     * Forget the head found after the previous failure, before a commit is made.
+     */
+    startCommit: () => {
+      failedCommitHead = undefined;
+    },
+    /**
+     * Keep the head found after a commit request has failed, for the checks that follow, so it
+     * isn’t looked up again.
+     * @param {string | null | undefined} head Commit SHA, `null` if the branch is gone, or
+     * `undefined` if it wasn’t looked up.
+     */
+    keepFailedHead: (head) => {
+      failedCommitHead = head;
+    },
+    /**
+     * Record a commit that has been made.
+     * @param {object} args Arguments.
+     * @param {string} args.sha Commit SHA.
+     * @param {string} [args.parentSha] SHA of its parent.
+     * @param {number} args.commitCount Number of the commits made before it.
+     */
+    recordCommit: ({ sha, parentSha: parentId, commitCount }) => {
+      // Only the files being changed are checked, so a commit can land on top of someone else’s
+      // commit to another file; the caller tells that from the parent. Only the first commit is
+      // expected to have one the save doesn’t know about
+      if (!commitCount || parentId !== previousHead) {
+        parentSha = parentId;
+      }
+
+      previousHead = sha;
+    },
+    /**
+     * Check whether the branch is still where it was before the failed commit, so the commit
+     * hasn’t landed. A branch the first commit was to create is still missing then, while a lookup
+     * that fails tells nothing, which is never taken for an unmoved branch.
+     * @returns {Promise<boolean>} Result.
+     */
+    isBranchUnmoved: async () =>
+      (failedCommitHead !== undefined
+        ? failedCommitHead
+        : await fetchBranchHead().catch(() => null)) === previousHead,
+    /**
+     * Check the branch, and keep track of the commits made, when a commit has failed for good.
+     * @param {any} ex Error.
+     * @param {{ commitCount: number }} args Number of the commits made.
+     */
+    onFailure: async (ex, { commitCount }) => {
+      // The commit the loaded site data, along with the commits the save has made, reflects: the
+      // last of them, unless one has landed on top of someone else’s commit, which the site data
+      // doesn’t reflect yet. The head is then the one the save started from
+      const knownHead = parentSha === expectedHead ? previousHead : expectedHead;
+      const seenHead = failedCommitHead;
+
+      // A refusal can mean someone else has committed since. The head found after the failure is
+      // used rather than looked up again, and a branch that is gone is left to the original error
+      if (knownHead && expectedHead && seenHead !== null && isRefusal(ex)) {
+        await assertBranchNotMoved(
+          knownHead,
+          seenHead ? async () => ({ hash: seenHead }) : fetchLastCommit,
+        );
+      }
+
+      // Some of the assets have landed on the configured branch, but the entry hasn’t. Take the
+      // last commit made as the known head, so the check before the retry doesn’t load those
+      // assets, which would then be saved again under different names. The retry saves them under
+      // the same paths instead, along with the entry. A commit on top of someone else’s is not
+      // taken, though: their commit would never be fetched, and the retry, checking the files
+      // against a head that includes their change, would overwrite it
+      if (commitCount && expectedHead) {
+        repositoryHead.current = /** @type {string} */ (knownHead);
+      }
+    },
+  };
 };

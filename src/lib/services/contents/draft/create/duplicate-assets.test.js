@@ -60,7 +60,7 @@ vi.mock('$lib/services/contents/fields', () => ({
 }));
 
 vi.mock('$lib/services/contents/fields/file/helpers', () => ({
-  getFieldAssetFolder: vi.fn((args) =>
+  getFieldReferenceFolder: vi.fn((args) =>
     mockGetDefaultAssetFolder(mockGetAssetLibraryFolderMap(args)),
   ),
 }));

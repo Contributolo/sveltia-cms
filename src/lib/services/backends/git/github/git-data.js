@@ -1,6 +1,7 @@
 import { sleep } from '@sveltia/utils/misc';
 
 import { fetchAPI } from '$lib/services/backends/git/shared/api';
+import { getRepositoryPath } from '$lib/services/backends/git/shared/repository';
 import { getGitHash } from '$lib/services/utils/file';
 import { mapConcurrently } from '$lib/services/utils/scheduling';
 import { encodePathSegments } from '$lib/services/utils/url';
@@ -25,14 +26,21 @@ export const RATE_LIMIT_DELAYS = [15_000, 30_000, 60_000];
 
 /**
  * Check whether an error comes from GitHub’s secondary rate limit, which it reports with a 403 or
- * 429 status.
+ * 429 status. The primary rate limit, which comes with the same statuses and “API rate limit
+ * exceeded”, isn’t: it lasts until the hourly allowance resets, which no retry would wait for.
  * @param {any} error Error thrown by `fetchAPI`.
  * @returns {boolean} Result.
+ * @see https://docs.github.com/en/rest/using-the-rest-api/troubleshooting-the-rest-api#rate-limit-errors
  */
-const isRateLimited = (error) => {
+export const isSecondaryRateLimitError = (error) => {
   const { status, message } = error?.cause ?? {};
+  const text = String(message);
 
-  return status === 429 || (status === 403 && /rate limit/i.test(String(message)));
+  if (/\bAPI rate limit exceeded\b/i.test(text)) {
+    return false;
+  }
+
+  return status === 429 || (status === 403 && /rate limit/i.test(text));
 };
 
 /**
@@ -47,7 +55,7 @@ const sendWithBackoff = async (request) => {
       // eslint-disable-next-line no-await-in-loop
       return await request();
     } catch (ex) {
-      if (!isRateLimited(ex) || attempt >= RATE_LIMIT_DELAYS.length) {
+      if (!isSecondaryRateLimitError(ex) || attempt >= RATE_LIMIT_DELAYS.length) {
         throw ex;
       }
 
@@ -95,7 +103,7 @@ export const createGitDataCommit = async ({
   message,
   author,
 }) => {
-  const base = `/repos/${owner}/${repo}/git`;
+  const base = `${getRepositoryPath({ owner, repo })}/git`;
   const addedPaths = new Set(additions.map(({ path }) => path));
   const binaryAdditions = additions.filter((addition) => !isText(addition));
 
