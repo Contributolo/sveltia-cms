@@ -4,7 +4,7 @@ import { derivePrehash } from '../../src/lib/services/additions/kdf.js';
 
 /**
  * @import { Page, Route, WebSocketRoute } from '@playwright/test';
- * @import { MockGitHub } from './github.js';
+ * @import { MockGitRepository } from './git.js';
  */
 
 /**
@@ -106,6 +106,24 @@ export class MockAdditions {
   githubSignIn = null;
 
   /**
+   * Whether signing in with a link sent by email is turned on.
+   */
+  emailSignIn = false;
+
+  /**
+   * CMS pages a sign-in link sent by email may lead to, one per origin, as the CMS sends them when
+   * an admin saves the sign-in settings.
+   * @type {string[]}
+   */
+  cmsPages = [];
+
+  /**
+   * Sign-in links the service has emailed, as the user gets them.
+   * @type {string[]}
+   */
+  sentEmailLinks = [];
+
+  /**
    * Requests to link a GitHub account, with the user who made them.
    * @type {Map<string, string>}
    */
@@ -118,8 +136,10 @@ export class MockAdditions {
   githubUsers = new Set();
 
   /**
-   * One-time codes of sign-ins with GitHub, with the user and the PKCE challenge.
-   * @type {Map<string, { username: string, challenge: string, redirectUri: string }>}
+   * One-time codes of sign-ins with GitHub or a link sent by email, with the user and the PKCE
+   * challenge.
+   * @type {Map<string, { username: string, challenge: string, redirectUri: string, email?: boolean
+   * }>}
    */
   authCodes = new Map();
 
@@ -175,11 +195,29 @@ export class MockAdditions {
   tenants = null;
 
   /**
-   * Create a mock.
-   * @param {MockGitHub} github Mocked GitHub, whose token the service hands out.
+   * Connection to a Gitea or Forgejo instance, or a GitLab project, as the setup wizard or the
+   * Administration page sent it, once the site uses one, or `null` before.
+   * @type {Record<string, any> | null}
    */
-  constructor(github) {
-    this.github = github;
+  connection = null;
+
+  /**
+   * Whether the editor token can push to GitLab’s default branch, which GitLab protects so only
+   * Maintainers can by default.
+   */
+  gitlabBranchWritable = false;
+
+  /**
+   * Create a mock.
+   * @param {MockGitRepository} repository Mocked Git host, e.g. GitHub, whose token the service
+   * hands out.
+   * @param {object} [options] Options.
+   * @param {string} [options.provider] ID of the Git provider, which is the name of the backend
+   * the token is for, e.g. `gitea`.
+   */
+  constructor(repository, { provider = 'github' } = {}) {
+    this.repository = repository;
+    this.provider = provider;
   }
 
   /**
@@ -189,9 +227,10 @@ export class MockAdditions {
    * @param {string} args.password Password.
    * @param {'admin' | 'editor' | 'viewer'} [args.role] Role.
    * @param {boolean} [args.mustChangePassword] Whether the password is a temporary one.
+   * @param {string} [args.email] Email.
    * @returns {Promise<MockAdditionsUser>} User.
    */
-  async addUser({ username, password, role = 'editor', mustChangePassword = false }) {
+  async addUser({ username, password, role = 'editor', mustChangePassword = false, email }) {
     /** @type {MockAdditionsUser} */
     const user = {
       id: `user-${this.users.size + 1}`,
@@ -200,6 +239,7 @@ export class MockAdditions {
       role,
       prehash: await derivePrehash({ siteId: this.siteId, username, password }),
       mustChangePassword,
+      ...(email ? { email } : {}),
     };
 
     this.users.set(username, user);
@@ -234,7 +274,8 @@ export class MockAdditions {
     if (this.githubUsers.has(user.username)) {
       return {
         kind: 'user',
-        token: this.github.token,
+        provider: this.provider,
+        token: this.repository.token,
         expires_at: new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString(),
         repository: 'sveltia/e2e-site',
         permissions: {},
@@ -243,7 +284,8 @@ export class MockAdditions {
 
     return {
       kind: 'installation',
-      token: this.github.token,
+      provider: this.provider,
+      token: this.repository.token,
       expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
       repository: 'sveltia/e2e-site',
       permissions: { contents: user.role === 'viewer' ? 'read' : 'write' },
@@ -252,6 +294,66 @@ export class MockAdditions {
         name: user.name,
         email: user.email ?? `${user.username}@users.noreply.additions.example`,
       },
+    };
+  }
+
+  /**
+   * Get the connection, as `/v1/setup/status` reports it.
+   * @returns {Record<string, any>} Connection.
+   */
+  getSetupConnection() {
+    const { connection } = /** @type {{ connection: Record<string, any> }} */ (this);
+
+    return this.provider === 'gitlab'
+      ? {
+          url: connection.url,
+          repository: connection.project,
+          tokens: { editor: 'project_1_bot_editor', viewer: 'project_1_bot_viewer' },
+          oauth: !!connection.oauth,
+        }
+      : {
+          url: connection.url,
+          repository: connection.repo,
+          bots: { editor: connection.editor.login, viewer: connection.viewer.login },
+          oauth: !!connection.oauth,
+        };
+  }
+
+  /**
+   * Get the connection to the Gitea or Forgejo instance, or the GitLab project, as
+   * `/v1/settings/{provider}` reports it.
+   * @returns {Record<string, any>} Status.
+   */
+  getConnectionStatus() {
+    const { connection } = this;
+
+    if (!connection) {
+      return { status: 'not_connected' };
+    }
+
+    if (this.provider === 'gitlab') {
+      return {
+        status: 'ok',
+        url: connection.url,
+        repository: connection.project,
+        tokens: {
+          editor: { username: 'project_1_bot_editor', expires_at: '2027-01-31' },
+          viewer: { username: 'project_1_bot_viewer', expires_at: '2027-01-31' },
+        },
+        oauth: !!connection.oauth,
+        default_branch: 'main',
+        default_branch_writable: this.gitlabBranchWritable,
+      };
+    }
+
+    return {
+      status: 'ok',
+      url: connection.url,
+      repository: connection.repo,
+      repository_tokens: this.provider === 'forgejo',
+      bots: { editor: connection.editor.login, viewer: connection.viewer.login },
+      oauth: !!connection.oauth,
+      default_branch: 'main',
     };
   }
 
@@ -509,8 +611,44 @@ export class MockAdditions {
         site_id: this.siteId,
         package: '@sveltia/cms-additions',
         version: SERVICE_VERSION,
-        sign_in_methods: ['password', ...(this.githubSignIn ? ['github'] : [])],
+        sign_in_methods: [
+          'password',
+          ...(this.githubSignIn ? ['github'] : []),
+          ...(this.emailSignIn ? ['email'] : []),
+        ],
       });
+    }
+
+    // The same answer whatever the login; the link is kept in `sentEmailLinks` rather than emailed
+    if (pathname === '/v1/auth/email-link') {
+      const { origin, pathname: path } = new URL(body.redirect_uri);
+
+      if (!this.cmsPages.includes(`${origin}${path}`)) {
+        return fail(400, 'unknown_cms_page');
+      }
+
+      const login = String(body?.login ?? '').toLowerCase();
+
+      const user = [...this.users.values()].find(
+        ({ username, email }) => username === login || email?.toLowerCase() === login,
+      );
+
+      if (this.emailSignIn && user?.email && !user.mustChangePassword) {
+        const code = `code-${this.authCodes.size + 1}`;
+        const link = new URL(body.redirect_uri);
+
+        this.authCodes.set(code, {
+          username: user.username,
+          challenge: body.code_challenge,
+          redirectUri: body.redirect_uri,
+          email: true,
+        });
+        link.searchParams.set('code', code);
+        link.searchParams.set('state', body.state);
+        this.sentEmailLinks.push(link.toString());
+      }
+
+      return respond(202, { accepted: true });
     }
 
     // The service would send the browser on to GitHub, which sends it back; skip straight to that
@@ -556,11 +694,15 @@ export class MockAdditions {
       const user = /** @type {MockAdditionsUser} */ (this.users.get(entry.username));
       const token = `session-${this.sessions.size + 200}`;
 
-      this.githubUsers.add(user.username);
+      // Signing in with GitHub gives the user their own GitHub token
+      if (!entry.email) {
+        this.githubUsers.add(user.username);
+      }
+
       this.sessions.set(token, user.username);
 
       return respond(200, {
-        access_token: this.github.token,
+        access_token: this.repository.token,
         refresh_token: token,
         token_type: 'bearer',
         user: this.toPublicUser(user),
@@ -622,6 +764,11 @@ export class MockAdditions {
           allowed_domains: this.allowedDomains,
           github_app: this.githubApp,
           installation: this.githubApp ? { owner: 'sveltia', name: 'e2e-site' } : null,
+          ...(this.provider === 'github'
+            ? {}
+            : {
+                [this.provider]: this.connection && this.getSetupConnection(),
+              }),
         });
       }
 
@@ -650,6 +797,12 @@ export class MockAdditions {
         }
 
         return respond(200, { user: this.toPublicUser(user) });
+      }
+
+      if (this.provider !== 'github' && pathname === `/v1/setup/${this.provider}`) {
+        this.connection = body;
+
+        return respond(200, this.getConnectionStatus());
       }
 
       if (pathname === '/v1/setup/github') {
@@ -685,7 +838,7 @@ export class MockAdditions {
       }
 
       return respond(200, {
-        access_token: this.github.token,
+        access_token: this.repository.token,
         refresh_token: body.refresh_token,
         token_type: 'bearer',
         user: this.toPublicUser(user),
@@ -898,6 +1051,21 @@ export class MockAdditions {
       this.githubPrivateKey = body.private_key;
     }
 
+    if (this.provider !== 'github' && pathname === `/v1/settings/${this.provider}`) {
+      if (method === 'PUT') {
+        // Leaving out the OAuth application keeps it on the same instance, as on the service
+        this.connection = {
+          ...body,
+          oauth:
+            body.oauth === undefined && body.url === this.connection?.url
+              ? this.connection?.oauth
+              : body.oauth,
+        };
+      }
+
+      return respond(200, this.getConnectionStatus());
+    }
+
     if (pathname.startsWith('/v1/settings/github')) {
       const app = this.githubApp ?? {
         slug: 'sveltia-cms-e2e-site',
@@ -934,6 +1102,15 @@ export class MockAdditions {
       if (method === 'PATCH') {
         this.allowedDomains = body.allowed_domains ?? this.allowedDomains;
         this.commitAuthor = body.commit_author ?? this.commitAuthor;
+
+        if (body.cms_page) {
+          const { origin, pathname: path } = new URL(body.cms_page);
+
+          this.cmsPages = [
+            ...this.cmsPages.filter((other) => new URL(other).origin !== origin),
+            `${origin}${path}`,
+          ];
+        }
       }
 
       return respond(200, {

@@ -1,7 +1,8 @@
 <!--
   @component
-  The Sveltia CMS Additions part of the sign-in page: a username and password, or GitHub if the
-  service offers it, and a new password in place of a temporary one.
+  The Sveltia CMS Additions part of the sign-in page: a username and password, or the Git host, e.g.
+  GitHub, or a link sent by email, if the service offers them, and a new password in place of a
+  temporary one.
 -->
 <script module>
   /**
@@ -31,11 +32,24 @@
     getNewPasswordError,
   } from '$lib/services/additions/auth.svelte';
   import {
+    EMAIL_SIGN_IN_METHOD,
+    listenForEmailLink,
+    MAX_LOGIN_LENGTH,
+    requestEmailLink,
+  } from '$lib/services/additions/email-link';
+  import {
     additionsSetup,
     getSetupResultMessage,
     openSetup,
   } from '$lib/services/additions/setup.svelte';
-  import { auth, signInManually, signInWithNewPassword } from '$lib/services/user/auth.svelte';
+  import { getAdditionsProvider, getAdditionsProviderLabel } from '$lib/services/app/additions';
+  import {
+    auth,
+    logError,
+    resetError,
+    signInManually,
+    signInWithNewPassword,
+  } from '$lib/services/user/auth.svelte';
 
   /**
    * @typedef {object} Props
@@ -62,6 +76,8 @@
     Object.assign(form, { username: '', password: '', linkedUsername: '' });
   }
 
+  /** Git host the service can sign people in with, e.g. `github`. */
+  const provider = getAdditionsProvider();
   const trimmedUsername = $derived(form.username.trim());
   const canSignIn = $derived(
     (!!trimmedUsername || autofilled.username) && (!!form.password || autofilled.password),
@@ -106,6 +122,63 @@
       auth.emailedSignIn = undefined;
     }
   });
+
+  /** Whether the form asks for a link sent by email instead of the password. */
+  let emailLinkMode = $state(false);
+  /** Username or email address to send a link to. */
+  let login = $state('');
+  /** Username or email address the last link was asked for. */
+  let sentLogin = $state('');
+  /**
+   * States of the flows of the links asked for here, to sign in here too once one of them is opened
+   * in another tab. An earlier link still works after asking again, e.g. if its email came late.
+   * @type {string[]}
+   */
+  let sentStates = $state([]);
+  let sending = $state(false);
+  const trimmedLogin = $derived(login.trim());
+
+  /**
+   * Ask for a link sent by email.
+   * @param {string} value Username or email address.
+   */
+  const sendEmailLink = async (value) => {
+    resetError();
+    sending = true;
+
+    try {
+      sentStates = [...sentStates, await requestEmailLink(value)];
+      sentLogin = value;
+    } catch (/** @type {any} */ ex) {
+      logError(ex);
+    } finally {
+      sending = false;
+    }
+  };
+
+  /**
+   * Leave the link form for the password one.
+   */
+  const closeEmailLinkForm = () => {
+    resetError();
+    emailLinkMode = false;
+    sentLogin = '';
+    sentStates = [];
+  };
+
+  // Sign in here too once a link is opened in another tab of this browser, which signs in there
+  $effect(() => {
+    const stops = sentStates.map((state) =>
+      listenForEmailLink(state, (refreshToken) => {
+        signInManually(backendName, undefined, { refreshToken });
+      }),
+    );
+
+    return () => {
+      stops.forEach((stop) => stop());
+    };
+  });
+
   const newPasswordError = $derived(getNewPasswordError(newPassword));
   const newPasswordReady = $derived(!!newPassword && !newPasswordError);
   /**
@@ -184,6 +257,52 @@
       }}
     />
   </form>
+{:else if emailLinkMode}
+  <form
+    class="additions"
+    onsubmit={(event) => {
+      event.preventDefault();
+
+      // Pressing Enter again doesn’t ask for another link meanwhile
+      if (trimmedLogin && !sending) {
+        sendEmailLink(trimmedLogin);
+      }
+    }}
+  >
+    <h2>{_('additions.email_link.title')}</h2>
+    {#if sentLogin}
+      <p role="status">{_('additions.email_link.sent', { values: { login: sentLogin } })}</p>
+      <Button
+        variant="secondary"
+        label={_('additions.email_link.send_again')}
+        disabled={sending}
+        onclick={() => sendEmailLink(sentLogin)}
+      />
+    {:else}
+      <p>{_('additions.email_link.description')}</p>
+      <TextInput
+        bind:value={login}
+        name="login"
+        ariaLabel={_('additions.email_link.login')}
+        showLabelAbove
+        maxlength={MAX_LOGIN_LENGTH}
+        autocomplete="username"
+        autocapitalize="none"
+        spellcheck="false"
+      />
+      <Button
+        type="submit"
+        variant="primary"
+        label={_('additions.email_link.send')}
+        disabled={!trimmedLogin || sending}
+      />
+    {/if}
+    <Button
+      variant="tertiary"
+      label={_('additions.email_link.back')}
+      onclick={closeEmailLinkForm}
+    />
+  </form>
 {:else}
   <form
     class="additions"
@@ -232,12 +351,23 @@
     {/if}
     <Button variant="tertiary" label={_('additions.setup.use_admin_secret')} onclick={openSetup} />
   </form>
-  {#if additionsAuth.signInMethods.includes('github')}
+  {#if additionsAuth.signInMethods.includes(provider)}
     <Button
       variant="secondary"
-      label={_('sign_in_with_x', { values: { service: 'GitHub' } })}
+      label={_('sign_in_with_x', { values: { service: getAdditionsProviderLabel() } })}
       onclick={async () => {
-        await signInManually(backendName, undefined, { provider: 'github' });
+        await signInManually(backendName, undefined, { provider });
+      }}
+    />
+  {/if}
+  {#if additionsAuth.signInMethods.includes(EMAIL_SIGN_IN_METHOD)}
+    <Button
+      variant="secondary"
+      label={_('additions.email_link.open')}
+      onclick={() => {
+        resetError();
+        login = form.username.trim();
+        emailLinkMode = true;
       }}
     />
   {/if}

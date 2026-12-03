@@ -12,7 +12,7 @@ import {
   getServiceInfo,
   getSessionUser,
   getSiteId,
-  linkGitHubAccount,
+  linkProviderAccount,
   loadSignInMethods,
   REFRESH_CHECK_INTERVAL,
   refreshTokenIfNeeded,
@@ -20,6 +20,7 @@ import {
   signOutFromAdditions,
   startTokenRefresh,
 } from '$lib/services/additions/auth.svelte';
+import { redeemEmailLink } from '$lib/services/additions/email-link';
 import { derivePrehash } from '$lib/services/additions/kdf';
 import { getAdditionsURL } from '$lib/services/app/additions';
 import { refreshAccessToken } from '$lib/services/backends/git/shared/api';
@@ -34,6 +35,7 @@ import { user } from '$lib/services/user/account.svelte';
 vi.mock('@sveltia/i18n', () => ({ _: vi.fn((key) => key) }));
 vi.mock('@sveltia/utils/storage', () => ({ LocalStorage: { delete: vi.fn() } }));
 vi.mock('$lib/services/additions/api', () => ({
+  CLIENT_ID: 'sveltia-cms',
   fetchAdditions: vi.fn(),
   getErrorMessage: vi.fn((code) => `message-of-${code}`),
 }));
@@ -47,11 +49,15 @@ vi.mock('$lib/services/backends/git/shared/auth', () => ({
   isAuthPopup: vi.fn(() => false),
   sendMessage: vi.fn(),
 }));
+vi.mock('$lib/services/additions/email-link', () => ({ redeemEmailLink: vi.fn() }));
 vi.mock('$lib/services/additions/kdf', () => ({
   KDF_VERSION: 'v1',
   derivePrehash: vi.fn(async ({ password }) => `prehash-of-${password}`),
 }));
 vi.mock('$lib/services/user/account.svelte', () => ({ user: { account: undefined } }));
+vi.mock('$lib/services/config', () => ({
+  cmsConfig: { current: { backend: { name: 'github' } } },
+}));
 
 const VERSION = { api: 1, kdf: 'v1', site_id: 'site-1' };
 
@@ -150,7 +156,7 @@ describe('getSessionUser', () => {
       role: 'editor',
       hasPassword: true,
       commitAuthor: { mode: 'user', name: 'Editor', email: 'editor@users.noreply.example' },
-      ownGitHubToken: false,
+      ownGitToken: false,
       tokenExpiresAt: '2026-10-13T00:00:00Z',
       token: 'ghs_token',
       refreshToken: 'session-1',
@@ -158,7 +164,7 @@ describe('getSessionUser', () => {
     expect(fetchAdditions).toHaveBeenCalledWith('/v1/auth/session', { token: 'session-1' });
   });
 
-  test('keeps an email, and fails until the GitHub App is set up', async () => {
+  test('keeps an email, and fails until the service is set up for the site’s Git host', async () => {
     respond({ '/v1/auth/session': { ...SESSION, user: { ...SESSION.user, email: 'e@x.org' } } });
     await expect(getSessionUser('s')).resolves.toMatchObject({ email: 'e@x.org' });
 
@@ -170,7 +176,16 @@ describe('getSessionUser', () => {
 
     respond({ '/v1/auth/session': { ...SESSION, git: null } });
     await expect(getSessionUser('s')).rejects.toMatchObject({
-      cause: { status: 409, message: 'additions.error.not_set_up' },
+      cause: { status: 409, message: 'message-of-provider_not_set_up' },
+    });
+
+    // The service names the Git host its token is for, which has to be the site’s backend
+    respond({ '/v1/auth/session': { ...SESSION, git: { ...SESSION.git, provider: 'github' } } });
+    await expect(getSessionUser('s')).resolves.toMatchObject({ backendName: 'github' });
+
+    respond({ '/v1/auth/session': { ...SESSION, git: { ...SESSION.git, provider: 'gitlab' } } });
+    await expect(getSessionUser('s')).rejects.toMatchObject({
+      cause: { status: 409, message: 'additions.error.provider_mismatch' },
     });
 
     // An admin has reset the password, which has to be changed before anything else
@@ -198,6 +213,18 @@ describe('signInWithAdditions', () => {
     );
     await expect(signInWithAdditions({ auto: false, username: 'editor' })).resolves.toBe(undefined);
     expect(fetchAdditions).not.toHaveBeenCalled();
+  });
+
+  test('signs in with the code of a link sent by email', async () => {
+    vi.mocked(redeemEmailLink).mockResolvedValueOnce('session-7');
+    respond({ '/v1/auth/session': SESSION });
+
+    await expect(
+      signInWithAdditions({ auto: false, emailLinkCode: { code: 'code-1', state: 'state-1' } }),
+    ).resolves.toMatchObject({ login: 'editor', refreshToken: 'session-7' });
+
+    expect(redeemEmailLink).toHaveBeenCalledWith({ code: 'code-1', state: 'state-1' });
+    expect(fetchAdditions).toHaveBeenCalledWith('/v1/auth/session', { token: 'session-7' });
   });
 
   test('signs in with a username and the prehash of the password', async () => {
@@ -504,7 +531,7 @@ describe('sign-in through a provider', () => {
 
     await expect(signInWithAdditions({ auto: false, provider: 'github' })).resolves.toMatchObject({
       refreshToken: 'session-9',
-      ownGitHubToken: true,
+      ownGitToken: true,
     });
     expect(initClientSideAuth).toHaveBeenCalledWith({
       backendName: 'github',
@@ -575,7 +602,7 @@ describe('cancelPasswordChange', () => {
   });
 });
 
-describe('linkGitHubAccount', () => {
+describe('linkProviderAccount', () => {
   test('links the account in a popup, carries on with the new session and ends the old one', async () => {
     user.account = /** @type {any} */ ({ backendName: 'github', refreshToken: 'session-1' });
     vi.mocked(initClientSideAuth).mockResolvedValue({ token: 'ghu_x', refreshToken: 'session-2' });
@@ -585,7 +612,7 @@ describe('linkGitHubAccount', () => {
       '/v1/auth/sign-out': new Error('Unreachable'),
     });
 
-    await linkGitHubAccount();
+    await linkProviderAccount();
 
     // The link is asked for once the popup has opened, so the browser doesn’t block it
     const { authURL } = vi.mocked(initClientSideAuth).mock.calls[0][0];
@@ -599,7 +626,7 @@ describe('linkGitHubAccount', () => {
       method: 'POST',
       token: 'session-1',
     });
-    expect(user.account).toMatchObject({ refreshToken: 'session-2', ownGitHubToken: true });
+    expect(user.account).toMatchObject({ refreshToken: 'session-2', ownGitToken: true });
     expect(fetchAdditions).toHaveBeenCalledWith('/v1/auth/sign-out', {
       method: 'POST',
       token: 'session-1',
@@ -613,7 +640,7 @@ describe('linkGitHubAccount', () => {
     vi.mocked(initClientSideAuth).mockRejectedValue(new Error('Closed'));
     respond({ '/v1/auth/link/github': { link: 'link-1' } });
 
-    await expect(linkGitHubAccount()).rejects.toThrow('Closed');
+    await expect(linkProviderAccount()).rejects.toThrow('Closed');
     expect(user.account).toEqual(account);
   });
 
@@ -625,7 +652,7 @@ describe('linkGitHubAccount', () => {
     });
     respond({ '/v1/auth/link/github': { link: 'link-1' } });
 
-    await expect(linkGitHubAccount()).rejects.toThrow('Closed');
+    await expect(linkProviderAccount()).rejects.toThrow('Closed');
     expect(user.account).toBeUndefined();
   });
 });

@@ -1,15 +1,23 @@
 <!--
   @component
-  Sign-in settings of Sveltia CMS Additions: signing in with GitHub, and the sign-up rules that let
-  members of a GitHub organization in without an account.
+  Sign-in settings of Sveltia CMS Additions: signing in with the Git host, e.g. GitHub, signing in
+  with a link sent by email and its sender, and the sign-up rules that let members of an
+  organization there in without an account.
 -->
 <script>
   import { _ } from '@sveltia/i18n';
   import { Button, Option, Select, Switch, TextInput } from '@sveltia/ui';
 
-  import { saveSignInSettings } from '$lib/services/additions/site-settings';
-  import { isGitHubOnly, SIGN_UP_ROLES } from '$lib/services/additions/user-form';
+  import { EMAIL_SIGN_IN_METHOD } from '$lib/services/additions/email-link';
+  import { saveSignInSettings, sendTestEmail } from '$lib/services/additions/site-settings';
+  import { isLockedOutWithoutProvider, SIGN_UP_ROLES } from '$lib/services/additions/user-form';
   import { additionsUsers } from '$lib/services/additions/users.svelte';
+  import {
+    getAdditionsProvider,
+    getAdditionsProviderLabel,
+    getAdditionsRuleType,
+    getCmsPageURL,
+  } from '$lib/services/app/additions';
 
   /**
    * @import { TaskRunner } from '$lib/services/additions/task.svelte';
@@ -25,19 +33,68 @@
   /** @type {Props} */
   let { runner } = $props();
 
-  // Edited here, then saved together
-  let github = $state(additionsUsers.signInMethods.github);
-  /** @type {SignUpRule[]} */
-  let rules = $state(structuredClone($state.snapshot(additionsUsers.signUpRules)));
+  /** Git host people can sign in with, e.g. `github`, and its name. */
+  const provider = getAdditionsProvider();
+  const service = getAdditionsProviderLabel();
+  /** Type of the sign-up rules for the Git host; the service ignores those of another one. */
+  const ruleType = getAdditionsRuleType();
+  /** Whether the Git host calls its organizations groups, as GitLab does. */
+  const isGroup = ruleType.endsWith('_group');
 
   /**
-   * Number of active users who could no longer sign in once signing in with GitHub is turned off,
-   * as they have no password.
+   * Get a copy of the sign-up rules for the Git host to edit. The service only takes those, and
+   * leaves out any others.
+   * @returns {SignUpRule[]} Rules.
+   */
+  const getRules = () =>
+    structuredClone($state.snapshot(additionsUsers.signUpRules)).filter(
+      ({ type }) => type === ruleType,
+    );
+
+  // Edited here, then saved together
+  let enabled = $state(!!additionsUsers.signInMethods[provider]);
+  let rules = $state(getRules());
+  let emailEnabled = $state(!!additionsUsers.signInMethods[EMAIL_SIGN_IN_METHOD]);
+  let senderAddress = $state(additionsUsers.email?.sender?.address ?? '');
+  let senderName = $state(additionsUsers.email?.sender?.name ?? '');
+  /** Address the last test email was sent to. */
+  let testEmailSentTo = $state('');
+
+  /** Whether the sender has been edited since it was saved, which a test email uses. */
+  const senderChanged = $derived(
+    senderAddress.trim() !== (additionsUsers.email?.sender?.address ?? '') ||
+      senderName.trim() !== (additionsUsers.email?.sender?.name ?? ''),
+  );
+
+  /**
+   * Number of active users who could no longer sign in once signing in with the Git host is turned
+   * off, as they have no password, and can’t get a link by email either.
    */
   const lockedOutCount = $derived(
-    !github && additionsUsers.signInMethods.github
-      ? additionsUsers.users.filter((target) => !target.disabled && isGitHubOnly(target)).length
+    !enabled && additionsUsers.signInMethods[provider]
+      ? additionsUsers.users.filter((target) =>
+          isLockedOutWithoutProvider(target, {
+            emailLink: emailEnabled && !!additionsUsers.email?.available && !!senderAddress.trim(),
+          }),
+        ).length
       : 0,
+  );
+  const orgLabel = $derived(
+    _(isGroup ? 'additions.users.sign_in.provider_group' : 'additions.users.sign_in.provider_org', {
+      values: { service },
+    }),
+  );
+  /**
+   * Groups of the saved sign-up rules whose members the service can see only some of, or none of,
+   * keyed by the lowercased group, as the Git hosts don’t tell names apart by case.
+   */
+  const limitedGroups = $derived(
+    new Map(
+      Object.entries(additionsUsers.limitedRuleGroups).map(([group, seen]) => [
+        group.toLowerCase(),
+        seen,
+      ]),
+    ),
   );
   // A rule needs an organization, or the service refuses the rules
   const hasEmptyRule = $derived(rules.some(({ org }) => !org.trim()));
@@ -45,24 +102,86 @@
 
 <div role="none" class="sign-in">
   <Switch
-    bind:checked={github}
-    label={_('additions.users.sign_in.github')}
+    bind:checked={enabled}
+    label={_('additions.users.sign_in.provider', { values: { service } })}
     onChange={runner.clearDone}
   />
-  <p>{_('additions.users.sign_in.github_description')}</p>
+  <p>{_('additions.users.sign_in.provider_description', { values: { service } })}</p>
   {#if lockedOutCount}
     <p role="alert" class="warning">
-      {_('additions.users.sign_in.github_only_warning', { values: { count: lockedOutCount } })}
+      {_('additions.users.sign_in.provider_only_warning', {
+        values: { count: lockedOutCount, service },
+      })}
     </p>
   {/if}
+  <!-- An older release of the service can’t send email -->
+  {#if additionsUsers.email}
+    <!-- Can only be turned on once email can be sent, but can always be turned off -->
+    <Switch
+      bind:checked={emailEnabled}
+      label={_('additions.users.sign_in.email')}
+      disabled={!additionsUsers.email.available && !emailEnabled}
+      onChange={runner.clearDone}
+    />
+    <p>{_('additions.users.sign_in.email_description')}</p>
+    {#if !additionsUsers.email.available}
+      <p role="alert" class="warning">{_('additions.users.sign_in.email_unavailable')}</p>
+    {:else if emailEnabled && !additionsUsers.cmsPages.includes(getCmsPageURL())}
+      <!-- E.g. turned on from another domain, such as the production site -->
+      <p class="note">{_('additions.users.sign_in.email_page_unsaved')}</p>
+    {/if}
+    <div role="none" class="sender">
+      <TextInput
+        bind:value={senderAddress}
+        ariaLabel={_('additions.users.sign_in.email_sender')}
+        showLabelAbove
+        autocapitalize="none"
+        spellcheck="false"
+        oninput={runner.clearDone}
+      />
+      <TextInput
+        bind:value={senderName}
+        ariaLabel={_('additions.users.sign_in.email_sender_name')}
+        showLabelAbove
+        oninput={runner.clearDone}
+      />
+    </div>
+    <p>{_('additions.users.sign_in.email_sender_description')}</p>
+    {#if additionsUsers.email.available && senderChanged}
+      <p class="note">{_('additions.users.sign_in.test_email_unsaved')}</p>
+    {/if}
+    <Button
+      variant="tertiary"
+      label={_('additions.users.sign_in.send_test_email')}
+      disabled={runner.busy ||
+        !additionsUsers.email.available ||
+        !additionsUsers.email.sender ||
+        senderChanged}
+      onclick={() =>
+        runner.run(
+          async () => {
+            testEmailSentTo = await sendTestEmail();
+          },
+          { doneMessageKey: 'additions.users.sign_in.test_email_sent' },
+        )}
+    />
+  {/if}
   <h3>{_('additions.users.sign_in.rules')}</h3>
-  <p>{_('additions.users.sign_in.rules_description')}</p>
+  <p>
+    {_(
+      isGroup
+        ? 'additions.users.sign_in.provider_group_rules_description'
+        : 'additions.users.sign_in.provider_rules_description',
+      { values: { service } },
+    )}
+  </p>
   {#each rules as rule, index (index)}
     {@const org = rule.org.trim()}
-    <div role="group" class="rule" aria-label={org || _('additions.users.sign_in.org')}>
+    {@const limit = limitedGroups.get(org.toLowerCase())}
+    <div role="group" class="rule" aria-label={org || orgLabel}>
       <TextInput
         bind:value={rule.org}
-        ariaLabel={_('additions.users.sign_in.org')}
+        ariaLabel={orgLabel}
         showLabelAbove
         autocapitalize="none"
         spellcheck="false"
@@ -95,18 +214,25 @@
           runner.clearDone();
         }}
       />
+      {#if limit}
+        <p class="warning limit">
+          {limit === 'public'
+            ? _('additions.users.sign_in.rule_public_members_only')
+            : _('additions.users.sign_in.rule_members_hidden', { values: { service } })}
+        </p>
+      {/if}
     </div>
   {/each}
   <Button
     variant="tertiary"
     label={_('additions.users.sign_in.add_rule')}
     onclick={() => {
-      rules.push({ type: 'github_org', org: '', role: 'viewer' });
+      rules.push({ type: ruleType, org: '', role: 'viewer' });
       runner.clearDone();
     }}
   />
   {#if runner.doneMessageKey}
-    <div role="status">{_(runner.doneMessageKey)}</div>
+    <div role="status">{_(runner.doneMessageKey, { values: { email: testEmailSentTo } })}</div>
   {/if}
   <Button
     variant="secondary"
@@ -115,11 +241,25 @@
     onclick={() =>
       runner.run(
         async () => {
+          const address = senderAddress.trim();
+
           await saveSignInSettings({
-            signInMethods: { github },
+            signInMethods: {
+              [provider]: enabled,
+              ...(additionsUsers.email ? { [EMAIL_SIGN_IN_METHOD]: emailEnabled } : {}),
+            },
             signUpRules: rules.map(({ org, ...rest }) => ({ ...rest, org: org.trim() })),
+            // Only once edited, so saving the other settings doesn’t log it as changed
+            ...(additionsUsers.email && senderChanged
+              ? { emailSender: address ? { address, name: senderName.trim() } : null }
+              : {}),
+            // Lets a link sent by email lead to this page, on this domain
+            ...(additionsUsers.email ? { cmsPage: getCmsPageURL() } : {}),
           });
-          rules = structuredClone($state.snapshot(additionsUsers.signUpRules));
+          rules = getRules();
+          // As the service saved them, e.g. without the spaces around the name
+          senderAddress = additionsUsers.email?.sender?.address ?? '';
+          senderName = additionsUsers.email?.sender?.name ?? '';
         },
         { doneMessageKey: 'additions.users.sign_in.saved' },
       )}
@@ -158,5 +298,20 @@
     /* The Remove button lines up with the fields, below their labels */
     align-items: end;
     gap: 8px;
+  }
+
+  .limit {
+    flex-basis: 100%;
+  }
+
+  .sender {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .note {
+    color: var(--sui-secondary-foreground-color);
+    font-size: var(--sui-font-size-small);
   }
 </style>

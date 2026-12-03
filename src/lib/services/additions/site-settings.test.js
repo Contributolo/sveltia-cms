@@ -4,16 +4,20 @@ import { fetchAdditions } from '$lib/services/additions/api';
 import { getServiceInfo } from '$lib/services/additions/auth.svelte';
 import {
   checkForUpdate,
+  loadConnectionStatus,
   loadGitHubStatus,
+  replaceConnection,
   replacePrivateKey,
   saveAllowedDomains,
   saveCommitAuthor,
   saveSignInSettings,
+  sendTestEmail,
 } from '$lib/services/additions/site-settings';
 import { additionsUsers } from '$lib/services/additions/users.svelte';
 import { user } from '$lib/services/user/account.svelte';
 
 vi.mock('$lib/services/additions/api', () => ({ fetchAdditions: vi.fn() }));
+vi.mock('$lib/services/app/additions', () => ({ getAdditionsProvider: vi.fn(() => 'gitea') }));
 // The strings aren’t loaded here, so the email is made of its key and its values, each wrapped in
 // bidi isolates as the real strings wrap them
 vi.mock('@sveltia/i18n', () => ({
@@ -90,6 +94,33 @@ describe('GitHub settings', () => {
     expect(additionsUsers.github).toEqual(STATUS);
   });
 
+  test('checks the connection to a Gitea instance, and replaces it', async () => {
+    const connection = {
+      url: 'https://git.example',
+      repo: 'acme/site',
+      editor: { login: 'e', password: 'p' },
+      viewer: { login: 'v', password: 'q' },
+    };
+
+    vi.mocked(fetchAdditions).mockResolvedValueOnce({ status: 'ok' });
+    await loadConnectionStatus();
+    expect(fetchAdditions).toHaveBeenLastCalledWith('/v1/settings/gitea', {
+      method: undefined,
+      body: undefined,
+      token: 'session',
+    });
+    expect(additionsUsers.connection).toEqual({ status: 'ok' });
+
+    vi.mocked(fetchAdditions).mockResolvedValueOnce({ status: 'credentials_rejected' });
+    await replaceConnection(connection);
+    expect(fetchAdditions).toHaveBeenLastCalledWith('/v1/settings/gitea', {
+      method: 'PUT',
+      body: connection,
+      token: 'session',
+    });
+    expect(additionsUsers.connection).toEqual({ status: 'credentials_rejected' });
+  });
+
   test('uploads a new private key', async () => {
     vi.mocked(fetchAdditions).mockResolvedValueOnce(STATUS);
 
@@ -143,6 +174,7 @@ describe('GitHub users and sign-in settings', () => {
     vi.mocked(fetchAdditions).mockResolvedValueOnce({
       sign_in_methods: { github: true },
       sign_up_rules: rules,
+      limited_rule_groups: { acme: 'none' },
     });
 
     await saveSignInSettings({
@@ -158,7 +190,85 @@ describe('GitHub users and sign-in settings', () => {
       },
       token: 'session',
     });
-    expect(additionsUsers).toMatchObject({ signInMethods: { github: true }, signUpRules: rules });
+    expect(additionsUsers).toMatchObject({
+      signInMethods: { github: true },
+      signUpRules: rules,
+      limitedRuleGroups: { acme: 'none' },
+    });
+
+    // An older release of the service doesn’t say which groups are limited
+    vi.mocked(fetchAdditions).mockResolvedValueOnce({
+      sign_in_methods: { github: true },
+      sign_up_rules: rules,
+    });
+    await saveSignInSettings({
+      signInMethods: { github: true },
+      signUpRules: /** @type {any} */ (rules),
+    });
+    expect(additionsUsers.limitedRuleGroups).toEqual({});
+  });
+});
+
+describe('email settings', () => {
+  test('saves signing in with a link sent by email along with the sender', async () => {
+    const email = { available: true, sender: { address: 'cms@example.com', name: 'CMS' } };
+
+    vi.mocked(fetchAdditions).mockResolvedValueOnce({
+      sign_in_methods: { github: false, email: true },
+      sign_up_rules: [],
+      email,
+      cms_pages: ['https://cms.example/admin/'],
+    });
+
+    await saveSignInSettings({
+      signInMethods: { github: false, email: true },
+      signUpRules: [],
+      emailSender: { address: 'cms@example.com', name: 'CMS' },
+      cmsPage: 'https://cms.example/admin/',
+    });
+
+    expect(fetchAdditions).toHaveBeenCalledWith('/v1/settings', {
+      method: 'PATCH',
+      body: {
+        sign_in_methods: { github: false, email: true },
+        sign_up_rules: [],
+        email_sender: { address: 'cms@example.com', name: 'CMS' },
+        cms_page: 'https://cms.example/admin/',
+      },
+      token: 'session',
+    });
+    expect(additionsUsers).toMatchObject({
+      signInMethods: { github: false, email: true },
+      email,
+      cmsPages: ['https://cms.example/admin/'],
+    });
+
+    // Cleared
+    vi.mocked(fetchAdditions).mockResolvedValueOnce({
+      sign_in_methods: { github: false, email: false },
+      sign_up_rules: [],
+      email: { available: true, sender: null },
+    });
+    await saveSignInSettings({ signInMethods: {}, signUpRules: [], emailSender: null });
+    expect(fetchAdditions).toHaveBeenLastCalledWith('/v1/settings', {
+      method: 'PATCH',
+      body: { sign_in_methods: {}, sign_up_rules: [], email_sender: null },
+      token: 'session',
+    });
+    expect(additionsUsers.email).toEqual({ available: true, sender: null });
+    // An older release of the service doesn’t list them
+    expect(additionsUsers.cmsPages).toEqual([]);
+  });
+
+  test('sends a test email to the admin', async () => {
+    vi.mocked(fetchAdditions).mockResolvedValueOnce({ sent: true, to: 'admin@example.com' });
+
+    await expect(sendTestEmail()).resolves.toBe('admin@example.com');
+    expect(fetchAdditions).toHaveBeenCalledWith('/v1/settings/email/test', {
+      method: 'POST',
+      body: undefined,
+      token: 'session',
+    });
   });
 });
 

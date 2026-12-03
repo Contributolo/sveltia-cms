@@ -76,6 +76,7 @@ vi.mock('$lib/services/app/additions', () => ({
   isAdditionsEnabled: vi.fn(() => false),
   loadAdditions: vi.fn(async () => undefined),
   requireAdditions: vi.fn(() => ({ changeTemporaryPassword: mockChangeTemporaryPassword })),
+  takeEmailLinkCode: vi.fn(),
 }));
 
 vi.mock('$lib/services/user/account.svelte', () => ({
@@ -1007,6 +1008,31 @@ describe('auth service', () => {
       vi.mocked(isAdditionsEnabled).mockReturnValue(false);
     });
 
+    it('should sign in with a link sent by email instead of the cached user', async () => {
+      const { isAdditionsEnabled, takeEmailLinkCode } = await import('$lib/services/app/additions');
+
+      vi.mocked(isAdditionsEnabled).mockReturnValue(true);
+      vi.mocked(takeEmailLinkCode).mockReturnValueOnce({ code: 'code-1', state: 'state-1' });
+      mockLocalStorage.get.mockImplementation(async (key) =>
+        key === 'sveltia-cms.user'
+          ? { backendName: 'github', token: 'ghs_x', refreshToken: 'session', role: 'editor' }
+          : null,
+      );
+      mockBackend.signIn.mockResolvedValue({ login: 'bob', token: 'token-b' });
+      mockBackend.fetchFiles.mockResolvedValue(undefined);
+
+      await authModule.signInAutomatically();
+
+      expect(mockBackend.signIn).toHaveBeenCalledOnce();
+      expect(mockBackend.signIn).toHaveBeenCalledWith({
+        token: undefined,
+        auto: false,
+        emailLinkCode: { code: 'code-1', state: 'state-1' },
+      });
+      expect(mockUser.account).toEqual({ login: 'bob', token: 'token-b' });
+      vi.mocked(isAdditionsEnabled).mockReturnValue(false);
+    });
+
     it('should not send a token Decap CMS cached for another backend to the configured one', async () => {
       mockLocalStorage.get.mockImplementation(async (key) =>
         key === 'decap-cms-user' ? { backendName: 'git-gateway', token: 'gateway-token' } : null,
@@ -1915,6 +1941,8 @@ describe('auth service', () => {
       expect(openAuthoringModule.forkPermissionRequest.current).toBeUndefined();
       await expect(forkPermissionGranted).resolves.toBe(false);
       expect(mockResetDeployingEntries).toHaveBeenCalled();
+      // The next user starts on the content library, not on the page this user left
+      expect(mockGoto).toHaveBeenCalledWith('', { replaceState: true, notifyChange: false });
     });
 
     it('should decline a pending magic link prompt', async () => {

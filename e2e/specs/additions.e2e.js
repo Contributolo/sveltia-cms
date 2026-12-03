@@ -132,6 +132,55 @@ test('signs in with GitHub in a popup', async ({ cms, page }) => {
   );
 });
 
+test('signs in with a link sent by email, here and in the tab that asked', async ({
+  cms,
+  page,
+}) => {
+  await additions.addUser({
+    username: 'editor',
+    password: 'unused password',
+    email: 'editor@example.com',
+  });
+  additions.emailSignIn = true;
+  await cms.open();
+
+  await page.getByRole('button', { name: 'Email Me a Sign-In Link' }).click();
+  await page.getByRole('textbox', { name: 'Username or email' }).fill('Editor@Example.com');
+  await page.getByRole('button', { name: 'Send Link' }).click();
+  // Not until an admin has saved the sign-in settings from this page
+  await expect(page.getByRole('alert')).toContainText('Sign-in links can’t lead to this page yet.');
+  expect(additions.sentEmailLinks).toEqual([]);
+
+  const { origin, pathname } = new URL(page.url());
+
+  additions.cmsPages = [`${origin}${pathname}`];
+  await page.getByRole('button', { name: 'Send Link' }).click();
+  await expect(
+    page.getByRole('status').filter({ hasText: 'has an account with an email address' }),
+  ).toBeVisible();
+  expect(additions.sentEmailLinks).toHaveLength(1);
+
+  const [link] = additions.sentEmailLinks;
+  // Opened from the email in a new tab of the same browser
+  const linkPage = await page.context().newPage();
+
+  await linkPage.goto(link);
+  await expect(linkPage.getByRole('row', { name: /First Post/ })).toBeVisible();
+  // The code is gone from the address bar
+  expect(new URL(linkPage.url()).search).toBe('');
+  // The tab that asked signs in too
+  await expect(page.getByRole('row', { name: /First Post/ })).toBeVisible();
+
+  // It only works once
+  await linkPage.close();
+
+  const againPage = await page.context().newPage();
+
+  await againPage.goto(link);
+  await expect(againPage.getByRole('alert')).toContainText('This sign-in link doesn’t work here.');
+  await expect(againPage.getByRole('button', { name: 'Show Account Menu' })).toHaveCount(0);
+});
+
 test('links a GitHub account from the account menu', async ({ cms, page }) => {
   await additions.addUser({ username: 'editor', password: 'editor password' });
   // Signing in with GitHub is on, but not for this person yet
@@ -142,13 +191,13 @@ test('links a GitHub account from the account menu', async ({ cms, page }) => {
 
   await cms.chooseMenuItem(
     page.getByRole('button', { name: 'Show Account Menu' }),
-    page.getByRole('menuitem', { name: 'Link GitHub Account' }),
+    page.getByRole('menuitem', { name: /^Link .GitHub. Account$/ }),
   );
 
   // The CMS carries on with the new session, and the previous one is ended
   await expect.poll(() => additions.requests).toContain('POST /v1/auth/sign-out');
   await page.getByRole('button', { name: 'Show Account Menu' }).click();
-  await expect(page.getByRole('menuitem', { name: 'Link GitHub Account' })).toHaveCount(0);
+  await expect(page.getByRole('menuitem', { name: /^Link .GitHub. Account$/ })).toHaveCount(0);
   await page.keyboard.press('Escape');
 
   // It’s kept across a reload
@@ -189,6 +238,27 @@ test('asks a user with a temporary password to choose a new one first', async ({
   );
   await signIn(page, 'editor', 'a brand new password');
   await expect(page.getByRole('row', { name: /First Post/ })).toBeVisible();
+});
+
+test('opens the content library for the next user, not the page the last one left', async ({
+  cms,
+  page,
+}) => {
+  await additions.addUser({ username: 'kohei', password: 'admin password', role: 'admin' });
+  await additions.addUser({ username: 'editor', password: 'editor password' });
+  await cms.open();
+  await signIn(page, 'kohei', 'admin password');
+  await page.getByRole('radio', { name: 'Administration' }).click();
+  await expect(page.getByRole('main', { name: 'Users' })).toBeVisible();
+
+  await cms.chooseMenuItem(
+    page.getByRole('button', { name: 'Show Account Menu' }),
+    page.getByRole('menuitem', { name: 'Sign Out' }),
+  );
+  // An editor can’t see the Administration page the admin left open
+  await signIn(page, 'editor', 'editor password');
+  await expect(page.getByRole('row', { name: /First Post/ })).toBeVisible();
+  await expect(page.getByText('Page not found.')).toHaveCount(0);
 });
 
 test('makes everything read-only for a viewer', async ({ cms, page }) => {
