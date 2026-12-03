@@ -249,20 +249,39 @@ additions:
   change_password: Passwort ändern
   # {$name} is the user’s username, {$role} their role, e.g. Editor
   signed_in_as_x_with_role: Angemeldet als {$name} ({$role})
+  # {$service} is the Git host, e.g. Gitea
+  link_account: '{$service}-Konto verknüpfen'
+  link_account_error: '{$service}-Konto konnte nicht verknüpft werden'
   current_password: Aktuelles Passwort
   # {$username} is the username filled in from a magic link emailed to the user
   filled_from_link: Benutzername und Passwort wurden aus einem Link übernommen. Melden Sie sich nur an, wenn „{$username}“ Ihr Benutzername ist.
   change_password_description: Hier bleiben Sie angemeldet, auf Ihren anderen Geräten werden Sie abgemeldet.
   password_changed: Ihr Passwort wurde geändert.
+  # Signing in with a link sent by email, instead of a password
+  email_link:
+    open: Anmeldelink per E-Mail senden
+    title: Mit Link anmelden
+    description: Geben Sie Ihren Benutzernamen oder Ihre E-Mail-Adresse ein, und Sie erhalten per E-Mail einen Link zum Anmelden.
+    login: Benutzername oder E-Mail
+    send: Link senden
+    # {$login} is the username or email address the user entered
+    sent: Falls „{$login}“ zu einem Konto mit E-Mail-Adresse gehört, wurde ein Anmeldelink an diese Adresse gesendet. Öffnen Sie den Link innerhalb von 15 Minuten in diesem Browser.
+    send_again: Erneut senden
+    back: Zurück zur Anmeldung
+    other_browser: Dieser Anmeldelink funktioniert hier nicht. Öffnen Sie ihn in dem Browser, in dem Sie ihn angefordert haben, oder fordern Sie einen neuen an.
   # The Account settings panel of a Sveltia CMS Additions user
   account:
     profile: Profil
     profile_description: Ihr Name wird anderen Benutzern im CMS angezeigt, z. B. bei Eintragssperren und Kommentaren, sowie in Ihren Commits.
     username_description: Ihr Benutzername kann nicht geändert werden.
     email: E-Mail
+    # {$service} is the Git host, e.g. GitHub
+    commit_email_description: Sie wird in Ihren Commits verwendet, damit {$service} diese Ihrem Konto zuordnen kann. Ohne Adresse wird eine Platzhalteradresse verwendet. Nur ein Admin kann sie ändern.
     change_name: Name ändern
     name_changed: Ihr Name wurde geändert.
     password: Passwort
+    # {$service} is the Git host, e.g. GitHub
+    provider_only_no_password: Ihr Konto meldet sich nur mit {$service} an und hat daher kein Passwort, das Sie ändern könnten. Ein Admin kann Ihnen eines geben, indem Ihr Passwort zurückgesetzt wird.
   setup:
     use_admin_secret: Admin-Secret verwenden
     title: Sveltia CMS Additions einrichten
@@ -282,6 +301,32 @@ additions:
     # {$repo} is the repository, {$app} is the name of the GitHub App
     github_connected: Mit dem Repository „{$repo}“ über die GitHub App „{$app}“ verbunden.
     connect_github: Mit GitHub verbinden
+    # {$repo} is the repository, e.g. octocat/site, {$service} the Git host, e.g. Gitea
+    gitea_description: Verbinden Sie diese Website über zwei Bot-Konten mit dem Repository „{$repo}“ auf {$service}. Beide sind dort als Mitarbeitende eingetragen und haben nur auf dieses Repository Zugriff. Eines hat Schreibzugriff, für Bearbeitende und Admins, das andere Lesezugriff, für Lesende. Keines der beiden kann die Zwei-Faktor-Authentifizierung verwenden.
+    # {$repo} is the repository, {$url} the URL of the instance, {$editor} and {$viewer} the usernames of the bot accounts
+    gitea_connected: Mit dem Repository „{$repo}“ auf {$url} über die Bot-Konten „{$editor}“ und „{$viewer}“ verbunden.
+    instance_url: Instanz-URL
+    repository: Repository
+    editor_bot: Bearbeitungs-Bot
+    viewer_bot: Lese-Bot
+    bot_username: Benutzername
+    bot_password: Passwort
+    oauth_title: OAuth-Anwendung (optional)
+    # {$service} is the Git host, {$url} the redirect URI to enter there
+    oauth_description: Damit sich Personen mit einem Konto auf {$service} damit anmelden können, legen Sie dort eine OAuth-Anwendung mit der Weiterleitungs-URI {$url} an und geben Sie deren Client-ID und Secret ein.
+    oauth_client_id: Client-ID
+    oauth_client_secret: Client-Secret
+    # {$service} is the Git host, e.g. Gitea
+    connect_service: Mit {$service} verbinden
+    # {$repo} is the project path, e.g. acme/site
+    gitlab_description: Verbinden Sie diese Website über zwei Tokens mit dem Projekt „{$repo}“ auf GitLab, jeweils ein Projekt-Zugriffstoken oder ein persönliches Zugriffstoken eines Dienstkontos. Das Bearbeitungs-Token für Bearbeitende und Admins benötigt die Rolle Developer und den Scope `api`. Das Lese-Token für Lesende benötigt die Rolle Reporter und die Scopes `read_api` und `self_rotate`. Der Dienst rotiert beide Tokens selbst.
+    # {$repo} is the project path, {$url} the URL of the instance
+    gitlab_connected: Mit dem Projekt „{$repo}“ auf {$url} verbunden.
+    project: Projekt
+    editor_token: Bearbeitungs-Token
+    viewer_token: Lese-Token
+    # {$url} is the redirect URI to enter on GitLab
+    gitlab_oauth_description: Damit sich Personen mit einem GitLab-Konto damit anmelden können, legen Sie dort eine OAuth-Anwendung mit den Scopes `api` und `read_user` und der Weiterleitungs-URI {$url} an und geben Sie deren Anwendungs-ID und Secret ein.
     # {$step} is the number of the current step, {$total} the number of steps
     step_x_of_y: Schritt {$step} von {$total}
     admin_exists: Ein Admin-Konto ist vorhanden.
@@ -341,12 +386,16 @@ additions:
     name: Name
     username_description: Ein Benutzername kann nicht mehr geändert werden, nachdem der Benutzer hinzugefügt wurde.
     email_optional: E-Mail (optional)
+    # {$service} is the Git host, e.g. GitHub
+    commit_email_description: Sie wird in den Commits dieser Person verwendet, damit {$service} diese ihrem Konto zuordnen kann. Ohne Adresse wird eine Platzhalteradresse verwendet.
     role: Rolle
     status: Status
     last_sign_in: Letzte Anmeldung
     sign_in_column: Anmeldung
     methods:
       password: Passwort
+      # {$service} is the Git host, e.g. GitHub, {$login} the username there
+      provider: '{$service} ({$login})'
     actions: Aktionen
     you: (Sie)
     never: Nie
@@ -407,14 +456,56 @@ additions:
     # {$latest} is the newest version of Sveltia CMS Additions, {$current} the one in use
     update_available: Sveltia CMS Additions {$latest} ist verfügbar. Sie verwenden {$current}.
     release_notes: Versionshinweise
+    # {$service} is the Git host, e.g. GitHub
+    account_username_optional: '{$service}-Benutzername (optional)'
+    # {$service} is the Git host, e.g. GitHub
+    account_username_description: Mit einem {$service}-Benutzernamen meldet sich der Benutzer mit diesem {$service}-Konto statt mit einem Passwort an.
+    # {$name} is the user’s name, {$service} the Git host, e.g. GitHub
+    account_required: '{$name} kann sich nur mit {$service} anmelden, daher kann der {$service}-Benutzername nicht entfernt werden. Setzen Sie zuerst das Passwort zurück, damit sich die Person mit einem Passwort anmelden kann.'
     adopt: Konto übernehmen
     sign_in:
+      # {$service} is the Git host, e.g. GitHub
+      provider: Anmeldung mit {$service} erlauben
+      # {$service} is the Git host, e.g. GitHub
+      provider_description: Benutzer melden sich mit ihrem {$service}-Konto an und erhalten ein eigenes {$service}-Token, sodass ihre Änderungen unter ihrem Namen committet werden. Ein Admin fügt sie zuvor mit ihrem {$service}-Benutzernamen hinzu, sofern keine Registrierungsregel für sie gilt.
+      # Shown when signing in with the Git host is being turned off while {$count} users can only sign
+      # in with it. {$service} is the Git host, e.g. GitHub
+      provider_only_warning: |
+        .input {$count :integer}
+        .match $count
+          one {{ Ein Benutzer kann sich nur mit {$service} anmelden und kann sich nach dem Ausschalten nicht mehr anmelden, bis Sie das Passwort zurücksetzen. }}
+          *   {{ {$count} Benutzer können sich nur mit {$service} anmelden und können sich nach dem Ausschalten nicht mehr anmelden, bis Sie ihre Passwörter zurücksetzen. }}
+      email: Anmeldung mit einem per E-Mail gesendeten Link erlauben
+      email_description: Benutzer geben ihren Benutzernamen oder ihre E-Mail-Adresse ein und erhalten einen Link, der sie innerhalb von 15 Minuten im selben Browser anmeldet. Er wird nur an Benutzer mit E-Mail-Adresse gesendet, nicht an Benutzer mit temporärem Passwort.
+      email_unavailable: Sveltia CMS Additions kann noch keine E-Mails senden. Nehmen Sie auf Cloudflare eine Domain in Email Service auf und fügen Sie dem Worker ein `send_email`-Binding namens `EMAIL` hinzu.
+      email_page_unsaved: Anmeldelinks führen nur zu einer CMS-Seite, von der aus die Anmeldeeinstellungen gespeichert wurden, eine pro Domain. Speichern Sie sie hier, damit Links zu dieser Seite führen.
+      email_sender: Absenderadresse
+      email_sender_description: E-Mails werden von dieser Adresse gesendet. Sie muss zu einer Domain gehören, die für den E-Mail-Versand eingerichtet ist.
+      email_sender_name: Absendername (optional)
+      send_test_email: Test-E-Mail senden
+      # {$email} is the address of the admin the test email was sent to
+      test_email_sent: Eine Test-E-Mail wurde an {$email} gesendet.
+      test_email_unsaved: Speichern Sie die Anmeldeeinstellungen, bevor Sie eine Test-E-Mail senden.
       rules: Registrierungsregeln
+      # {$service} is the Git host, e.g. GitHub
+      provider_rules_description: Mitglieder der von Ihnen eingegebenen {$service}-Organisation können sich anmelden, ohne zuvor hinzugefügt zu werden. Ihr Konto erhält die von Ihnen gewählte Rolle und wird deaktiviert, wenn sie die Organisation verlassen, es sei denn, Sie übernehmen es.
+      # {$service} is the Git host, e.g. GitHub
+      provider_org: '{$service}-Organisation'
+      # {$service} is the Git host that calls its organizations groups, i.e. GitLab
+      provider_group_rules_description: Mitglieder der von Ihnen eingegebenen {$service}-Gruppe können sich anmelden, ohne zuvor hinzugefügt zu werden. Ihr Konto erhält die von Ihnen gewählte Rolle und wird deaktiviert, wenn sie die Gruppe verlassen, es sei denn, Sie übernehmen es.
+      # {$service} is the Git host that calls its organizations groups, i.e. GitLab
+      provider_group: '{$service}-Gruppe'
       add_rule: Regel hinzufügen
       # {$org} is the name of an organization on the Git host
       remove_rule: Regel für {$org} entfernen
       # For a rule whose organization hasn’t been entered yet
       remove_empty_rule: Regel entfernen
+      # Shown under a sign-up rule for an organization whose members the service sees only some of, as
+      # its bot isn’t a member of it
+      rule_public_members_only: Mit dieser Regel können sich nur Mitglieder registrieren, deren Mitgliedschaft in dieser Organisation öffentlich ist, da der Bearbeitungs-Bot kein Mitglied der Organisation ist. Fügen Sie den Bot der Organisation hinzu, um alle Mitglieder zuzulassen.
+      # Shown under a sign-up rule for a group whose members the service can’t see. {$service} is the
+      # Git host, e.g. GitLab
+      rule_members_hidden: Mit dieser Regel kann sich niemand registrieren, da Sveltia CMS Additions auf {$service} nicht sehen kann, wer zu dieser Gruppe gehört.
       save: Anmeldeeinstellungen speichern
       saved: Die Anmeldeeinstellungen wurden gespeichert.
     domains_tab: Domains
@@ -449,6 +540,42 @@ additions:
       commit_author_user: Die Person, die die Änderung vorgenommen hat
       commit_author_bot: Die GitHub App, mit der Person als Co-Autor
       commit_author_saved: Der Commit-Autor wurde gespeichert.
+    connection_tab: Git-Host
+    connection:
+      instance: Instanz
+      repository: Repository
+      bots: Bot-Konten
+      # {$editor} and {$viewer} are the usernames of the bot accounts
+      bots_value: „{$editor}“ für Bearbeitende, „{$viewer}“ für Lesende
+      oauth: OAuth-Anmeldung
+      oauth_on: Eingerichtet
+      oauth_off: Nicht eingerichtet
+      repository_tokens: Die vom Dienst ausgegebenen Tokens sind auf das Repository beschränkt.
+      # {$service} is the Git host, e.g. Gitea
+      all_repositories: '{$service} kann ein Token nicht auf ein einzelnes Repository beschränken. Geben Sie den Bot-Konten daher nur Zugriff auf dieses Repository.'
+      statuses:
+        ok: Die Verbindung funktioniert.
+        not_connected: Der Dienst ist noch nicht verbunden. Starten Sie den Einrichtungsassistenten auf der Anmeldeseite mit dem Admin-Secret.
+        credentials_missing: Die Passwörter der Bot-Konten gingen verloren, als das Admin-Secret ersetzt wurde. Geben Sie sie unten erneut ein.
+        credentials_rejected: Der Git-Host akzeptiert ein Bot-Konto nicht, etwa weil sich sein Passwort oder sein Zugriff auf das Repository geändert hat oder weil es die Zwei-Faktor-Authentifizierung aktiviert hat, die ein Bot-Konto nicht verwenden kann. Korrigieren Sie das Konto und wählen Sie „Erneut prüfen“, oder geben Sie die Bot-Konten unten erneut ein.
+        unreachable: Der Git-Host ist nicht erreichbar. Bitte später erneut versuchen.
+      check_again: Erneut prüfen
+      replace_title: Verbindung ersetzen
+      replace_description: Geben Sie die Bot-Konten erneut ein, etwa nach einer Passwortänderung. Lassen Sie die OAuth-Felder leer, um die aktuelle Anwendung zu behalten, es sei denn, Sie ändern die Instanz-URL.
+      project: Projekt
+      # {$username} is the user the token belongs to, {$date} the date the token expires
+      token_expires: „{$username}“, läuft am {$date} ab
+      # {$username} is the user the token belongs to
+      token_no_expiry: „{$username}“, ohne Ablaufdatum
+      # {$branch} is the default branch
+      branch_not_writable: Das Bearbeitungs-Token kann nicht in den Branch „{$branch}“ pushen. Erlauben Sie der Rolle Developer auf GitLab im Projekt unter Settings → Repository → Protected branches, in diesen Branch zu pushen.
+      replace_tokens_description: Geben Sie die Tokens erneut ein, etwa nachdem Sie eines widerrufen haben. Lassen Sie die OAuth-Felder leer, um die aktuelle Anwendung zu behalten, es sei denn, Sie ändern die Instanz-URL.
+      token_statuses:
+        credentials_missing: Die Tokens gingen verloren, als das Admin-Secret ersetzt wurde. Geben Sie sie unten erneut ein.
+        credentials_rejected: GitLab akzeptiert ein Token nicht, etwa weil es widerrufen wurde, abgelaufen ist oder seine Rolle verloren hat. Geben Sie die Tokens unten erneut ein.
+      remove_oauth: OAuth-Anwendung entfernen
+      replace: Verbindung ersetzen
+      replaced: Die Verbindung wurde ersetzt.
   # Administration section for the API keys and the deploy hook an admin shares with everyone
   credentials:
     title: Zugangsdaten
@@ -483,7 +610,7 @@ additions:
     invalid_github_login: Dies ist kein gültiger GitHub-Benutzername.
     github_user_not_found: Es gibt keinen GitHub-Benutzer mit diesem Namen.
     github_account_taken: Ein anderer Benutzer meldet sich bereits mit diesem GitHub-Konto an.
-    invalid_rules: Eine Registrierungsregel benötigt den Namen einer GitHub-Organisation.
+    invalid_rules: Eine Registrierungsregel benötigt einen gültigen Namen einer Organisation oder Gruppe.
     invalid_rule_role: Eine Registrierungsregel kann nur die Rolle „Bearbeitung“ oder „Nur Lesen“ vergeben.
     rule_org_not_installed: Die GitHub App muss in der Organisation einer Registrierungsregel installiert sein.
     not_invited: Sie haben hier kein Konto. Bitten Sie Ihren Admin, Sie hinzuzufügen.
@@ -497,9 +624,47 @@ additions:
     invalid_private_key: Die Datei ist kein gültiger privater Schlüssel.
     private_key_mismatch: GitHub akzeptiert diesen privaten Schlüssel für die App nicht. Stellen Sie sicher, dass Sie ihn in den Einstellungen der App erzeugt haben.
     github_error: GitHub hat einen Fehler zurückgegeben. Bitte später erneut versuchen.
+    # {$provider} is the name of the Git host, e.g. GitLab
+    provider_error: '{$provider} hat einen Fehler zurückgegeben. Bitte später erneut versuchen.'
+    invalid_provider_login: Dies ist kein gültiger {$provider}-Benutzername.
+    provider_user_not_found: Es gibt keinen {$provider}-Benutzer mit diesem Namen.
+    provider_account_taken: Ein anderer Benutzer meldet sich bereits mit diesem {$provider}-Konto an.
+    rule_group_not_connected: Sveltia CMS Additions kann auf {$provider} nicht sehen, wer zur Gruppe einer Registrierungsregel gehört.
+    provider_not_set_up: Sveltia CMS Additions ist noch nicht mit {$provider} verbunden. Bitten Sie Ihren Admin, die Einrichtung abzuschließen.
+    provider_sign_in_unavailable: Die Anmeldung mit {$provider} benötigt eine OAuth-Anwendung. Fügen Sie der Verbindung zuerst im Bereich „Git-Host“ eine hinzu.
+    invalid_url: Unter dieser URL gibt es keine Gitea- oder Forgejo-Instanz. Stellen Sie sicher, dass sie mit `https://` beginnt.
+    invalid_repository: Das Repository muss die Form `owner/name` haben.
+    invalid_bot_credentials: Der Git-Host akzeptiert Benutzername und Passwort eines Bot-Kontos nicht. Ein Bot-Konto kann keine Zwei-Faktor-Authentifizierung verwenden.
+    repository_not_found: Ein Bot-Konto kann das Repository nicht sehen. Tragen Sie es im Repository als Mitarbeitende ein.
+    bot_is_admin: Ein Bot-Konto darf kein Admin des Repositorys sein. Geben Sie dem Bearbeitungs-Bot nur Schreibzugriff und dem Lese-Bot nur Lesezugriff.
+    bot_cannot_write: Der Bearbeitungs-Bot benötigt Schreibzugriff auf das Repository.
+    bot_can_write: Der Lese-Bot darf nur Lesezugriff auf das Repository haben.
+    same_bot: Bearbeitung und Lesen benötigen jeweils ein eigenes Bot-Konto.
+    provider_connection_exists: Sveltia CMS Additions ist bereits mit diesem Git-Host verbunden.
+    tokens_pending: Die Tokens der bisherigen Bot-Konten wurden noch nicht alle widerrufen. Bitte später erneut versuchen.
+    invalid_token: GitLab akzeptiert eines der Tokens nicht, oder es ist abgelaufen oder wurde widerrufen.
+    token_scope_missing: Das Bearbeitungs-Token benötigt den Scope `api`, das Lese-Token die Scopes `read_api` und `self_rotate`.
+    token_cannot_write: Das Bearbeitungs-Token benötigt im Projekt die Rolle Developer.
+    token_can_write: Das Lese-Token darf im Projekt nur die Rolle Reporter haben.
+    token_is_maintainer: Ein Token darf nicht die Rolle Maintainer oder Owner haben. Geben Sie dem Bearbeitungs-Token die Rolle Developer und dem Lese-Token die Rolle Reporter.
+    project_not_found: Ein Token kann das Projekt nicht sehen. Prüfen Sie den Pfad des Projekts und die Rolle des Tokens darin.
+    same_token: Bearbeitung und Lesen benötigen jeweils ein eigenes Token, von verschiedenen Benutzern.
     data_key_locked: Sveltia CMS Additions kann erst verwendet werden, wenn ein Admin die Änderung des Admin-Secrets abgeschlossen hat.
     not_configured: Sveltia CMS Additions ist nicht korrekt konfiguriert. Wenden Sie sich an Ihren Admin.
     origin_not_allowed: Diese Website darf Sveltia CMS Additions nicht verwenden. Bitten Sie Ihren Admin, sie zu den zulässigen Domains hinzuzufügen.
+    provider_mismatch: Sveltia CMS Additions ist mit einem anderen Git-Host verbunden, als diese Website verwendet. Bitten Sie Ihren Admin, die Konfiguration zu prüfen.
+    invalid_grant: Dieser Anmeldelink funktioniert nicht mehr, da er abgelaufen ist oder bereits verwendet wurde. Fordern Sie einen neuen an.
+    invalid_redirect_uri: Diese Website kann keine Anmeldelinks per E-Mail erhalten. Bitten Sie Ihren Admin, ihre Domain ohne Platzhalter zu den zulässigen Domains hinzuzufügen.
+    unknown_cms_page: Anmeldelinks können noch nicht zu dieser Seite führen. Bitten Sie Ihren Admin, die Anmeldeeinstellungen einmal von dieser Seite aus zu speichern.
+    email_sign_in_unavailable: Die Anmeldung mit einem per E-Mail gesendeten Link benötigt eine Absenderadresse, und Sveltia CMS Additions muss E-Mails senden können.
+    invalid_email_sender: Die Absenderadresse ist ungültig, oder der Absendername ist länger als 100 Zeichen oder hat mehr als eine Zeile.
+    email_unavailable: E-Mails können noch nicht gesendet werden. Speichern Sie zuerst eine Absenderadresse und stellen Sie sicher, dass Sveltia CMS Additions E-Mails senden kann.
+    no_email: Ihr Konto hat keine E-Mail-Adresse, an die die Test-E-Mail gesendet werden könnte.
+    email_sender_not_verified: Die Domain der Absenderadresse ist nicht für den E-Mail-Versand eingerichtet. Nehmen Sie sie auf Cloudflare in Email Service auf.
+    email_recipient_not_allowed: An diese Adresse kann keine E-Mail gesendet werden. Im Plan Cloudflare Workers Free erhalten nur verifizierte Zieladressen E-Mails.
+    email_recipient_suppressed: An diese Adresse werden keine E-Mails gesendet, da frühere E-Mails an sie unzustellbar waren oder als Spam markiert wurden.
+    email_rate_limited: Es wurden zu viele E-Mails gesendet. Bitte später erneut versuchen.
+    email_send_failed: Die E-Mail konnte nicht gesendet werden. Bitte später erneut versuchen.
     # A user whose password an admin has reset signs in another way, e.g. with GitHub
     temporary_password: Ihr Passwort wurde zurückgesetzt. Melden Sie sich mit Ihrem Benutzernamen und dem temporären Passwort an, das Sie von Ihrem Admin erhalten haben, und legen Sie dann ein neues fest.
     # {$url} is the URL of the service
@@ -2176,6 +2341,16 @@ assets_dialog:
   enter_url: URL eingeben
   enter_file_url: 'URL der Datei eingeben:'
   enter_image_url: 'URL des Bildes eingeben:'
+  # Button and messages to retrieve the file at the URL entered, and store it like an uploaded one
+  retrieve_url: Abrufen, falls möglich
+  retrieving_url: Wird abgerufen…
+  retrieve_url_error:
+    network: Die Datei konnte nicht abgerufen werden, vermutlich weil ihr Server das nicht erlaubt. Sie können die URL trotzdem unverändert einfügen oder die Datei herunterladen und hochladen.
+    http: Der Server hat einen Fehler zurückgegeben. Prüfen Sie die URL und versuchen Sie es erneut, oder fügen Sie die URL unverändert ein.
+    image_type: Die URL verweist nicht auf ein Bild.
+    file_type: Die URL verweist auf eine Webseite, nicht auf eine Datei.
+    size: Die Datei überschreitet die Größenbeschränkung.
+    timeout: Der Server hat zu lange nicht geantwortet. Bitte später erneut versuchen, oder fügen Sie die URL unverändert ein.
 
   # Large file warning dialog
   large_file:
@@ -2363,7 +2538,7 @@ config:
     unsupported_deprecated_backend: Das veraltete {$name}-Backend wird in Sveltia CMS <a>nicht unterstützt</a>.
     unsupported_custom_backend: Eigene Backends werden in Sveltia CMS <a>nicht unterstützt</a>.
     unsupported_backend_suggestion: Verwenden Sie stattdessen eines der <a>unterstützten Backends</a>.
-    git_gateway_alternative: Wenn Sie eine Benutzerverwaltung benötigen, verwenden Sie <a>Sveltia CMS Additions</a> mit GitHub.
+    git_gateway_alternative: Wenn Sie eine Benutzerverwaltung benötigen, verwenden Sie <a>Sveltia CMS Additions</a>.
     missing_repository: Das Repository ist nicht definiert.
     invalid_repository: Das konfigurierte Repository ist ungültig. Es muss im Format „owner/repo“ angegeben werden.
     # Don’t localize `api_root`
@@ -2394,6 +2569,14 @@ config:
     invalid_url_option: Die Option `{$option}` ist auf `{$url}` gesetzt, muss aber eine absolute URL sein, die mit `https://` oder `http://` beginnt.
     # Don’t localize `publish_mode`, `stages`, `draft`, `pending_review` and `pending_publish`
     invalid_publish_mode_stages: Die Option `stages` von `publish_mode` muss mit `draft` beginnen und die Stufen in der Reihenfolge `draft`, `pending_review`, `pending_publish` auflisten, ohne eine zu wiederholen.
+    # {$provider} is the provider name and {$url} is the configured value; Don’t localize `ai_providers`
+    invalid_ai_provider_url: Die Option `ai_providers` des Anbieters „{$provider}“ hat die URL `{$url}`, muss aber eine absolute URL sein, die mit `https://` oder `http://` beginnt.
+    # {$provider} is the provider name and {$model} is the model ID; Don’t localize `ai_providers` and `url`
+    ai_model_missing_url: Das Modell „{$model}“ des Anbieters „{$provider}“ in der Option `ai_providers` hat keinen Endpunkt. Fügen Sie dem Modell oder dem Anbieter die Option `url` hinzu.
+    # Don’t localize `ai_providers`, `customendpoint` and `name`
+    ai_provider_missing_name: Ein Anbieter vom Typ `customendpoint` in der Option `ai_providers` muss die Option `name` haben.
+    # {$provider} is the provider name; Don’t localize `ai_providers`
+    duplicate_ai_provider_name: Mehr als ein Anbieter in der Option `ai_providers` heißt „{$provider}“. Jeder Anbieter muss einen eindeutigen Namen haben.
     # Don’t localize `i18n` and `locales`
     i18n_no_locales: Die Option `i18n.locales` muss mindestens eine Sprache enthalten.
     # {$locale} is the locale code from the configuration; Don’t localize `default_locale` and `locales`
@@ -2661,6 +2844,12 @@ config:
     unsupported_ignored_option: Die Option `{$prop}` wird in Sveltia CMS nicht unterstützt. Sie wird ignoriert.
     # Don’t localize `stages`, `publish_mode`, `editorial_workflow` and {$type}, which is `preview` or `simple`
     publish_mode_stages_ignored: Die Option `stages` von `publish_mode` gilt nur für den Veröffentlichungsmodus `editorial_workflow` und wird daher bei `{$type}` ignoriert.
+    # {$provider} is the provider name; Don’t localize `ai_providers`, `apiKey` and `${input:…}`
+    ai_provider_api_key_exposed: Die Option `apiKey` des Anbieters „{$provider}“ in der Option `ai_providers` enthält einen Schlüssel, den alle sehen können, die die Konfiguration lesen können. Sie wird ignoriert. Schreiben Sie den Wert als Eingabevariable wie `$\{input:apiKey\}` und geben Sie den Schlüssel stattdessen in den KI-Einstellungen ein.
+    # {$provider} is the provider name; Don’t localize `ai_providers` and `models`
+    ai_provider_no_models: Der Anbieter „{$provider}“ in der Option `ai_providers` hat keine `models` und wird daher ignoriert.
+    # {$vendor} is the provider’s `vendor` value, e.g. `openai`; Don’t localize `ai_providers`, `url`, `apiType`, `reasoningEffortFormat` and `requestHeaders`
+    ai_provider_endpoint_ignored: Die Optionen `url`, `apiType`, `reasoningEffortFormat` und `requestHeaders` des integrierten Anbieters `{$vendor}` und seiner Modelle in der Option `ai_providers` werden ignoriert, sodass seine Anfragen an die eigene API des Anbieters gehen. Verwenden Sie für einen anderen Endpunkt, etwa einen Proxy, einen Anbieter vom Typ `customendpoint`.
     # Don’t localize `pattern`, `m` and `s`
     inline_component_multiline_pattern: Die Option `pattern` dieser Inline-Komponente hat das Flag `m` oder `s` oder erfasst Zeilenumbrüche, eine Inline-Komponente wird aber nur innerhalb eines Absatzes erkannt.
     # {$name} is a button or component name and {$option} is `buttons` or `editor_components`; Don’t localize them and `multiline: false`
@@ -3027,6 +3216,10 @@ prefs:
       # Description with embedded links
       # {$service} is the service name; {$homeHref} and {$apiKeyHref} are HTML anchor attributes for the service homepage and API key page
       description: Registrieren Sie sich bei <a {$homeHref}>{$service}</a> und geben Sie hier <a {$apiKeyHref}>Ihren API-Schlüssel</a> ein, um Textfelder schnell übersetzen zu können.
+      # {$service} is the AI service name, which is configured by the site administrator
+      description_custom: Geben Sie hier Ihren API-Schlüssel für {$service} ein, um Textfelder schnell übersetzen zu können.
+      # {$service} is the AI service name
+      no_api_key: '{$service} benötigt keinen API-Schlüssel.'
 
   # Media panel
   media:
