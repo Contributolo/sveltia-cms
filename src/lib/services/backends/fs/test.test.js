@@ -7,6 +7,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 // Mock dependencies
 const mockLoadFiles = vi.fn();
 const mockReadFile = vi.fn();
+const mockReadFileIfExists = vi.fn();
 const mockSaveChanges = vi.fn();
 const mockGetDirectoryHandle = vi.fn();
 const mockGetScopedRootDirHandle = vi.fn(async (handle) => handle);
@@ -26,6 +27,7 @@ vi.mock('$lib/services/backends/fs/shared/load', () => ({
 
 vi.mock('$lib/services/backends/fs/shared/handles', () => ({
   readFile: mockReadFile,
+  readFileIfExists: mockReadFileIfExists,
   getDirectoryHandle: mockGetDirectoryHandle,
   getScopedRootDirHandle: mockGetScopedRootDirHandle,
 }));
@@ -84,6 +86,7 @@ describe('Test Backend Service', () => {
         signOut: expect.any(Function),
         fetchFiles: expect.any(Function),
         fetchBlob: expect.any(Function),
+        fetchFileText: expect.any(Function),
         commitChanges: expect.any(Function),
       });
     });
@@ -374,6 +377,39 @@ describe('Test Backend Service', () => {
     });
   });
 
+  describe('fetchFileText', () => {
+    it('should read the text of a file with the root handle', async () => {
+      mockGetDirectoryHandle.mockResolvedValue(mockRootHandle);
+      mockReadFileIfExists.mockResolvedValue(new File(['app_title: Acme'], 'config.yml'));
+
+      // @ts-ignore - Testing actual implementation signature
+      await testBackend.signIn();
+
+      await expect(testBackend.fetchFileText?.('cms/config.yml')).resolves.toBe('app_title: Acme');
+      expect(mockReadFileIfExists).toHaveBeenCalledWith(mockRootHandle, 'cms/config.yml');
+    });
+
+    it('should return nothing for a missing file', async () => {
+      mockGetDirectoryHandle.mockResolvedValue(mockRootHandle);
+      mockReadFileIfExists.mockResolvedValue(undefined);
+
+      // @ts-ignore - Testing actual implementation signature
+      await testBackend.signIn();
+
+      await expect(testBackend.fetchFileText?.('cms/config.yml')).resolves.toBeUndefined();
+    });
+
+    it('should return nothing when the root handle is not available', async () => {
+      mockGetDirectoryHandle.mockRejectedValue(new Error('Handle not available'));
+
+      // @ts-ignore - Testing actual implementation signature
+      await testBackend.signIn();
+
+      await expect(testBackend.fetchFileText?.('cms/config.yml')).resolves.toBeUndefined();
+      expect(mockReadFileIfExists).not.toHaveBeenCalled();
+    });
+  });
+
   describe('OPFS integration', () => {
     it('should use Origin Private File System through navigator.storage', async () => {
       mockGetDirectoryHandle.mockResolvedValue(mockRootHandle);
@@ -428,25 +464,5 @@ describe('Test Backend Service', () => {
       // @ts-ignore - Testing actual implementation signature
       await expect(testBackend.commitChanges(changes)).rejects.toThrow('Save failed');
     });
-  });
-});
-
-describe('getBackupDatabaseName()', () => {
-  it('names a database of its own for the test backend, which has no repository', async () => {
-    const { default: testBackend, getBackupDatabaseName } = await import('./test');
-
-    expect(getBackupDatabaseName(testBackend)).toBe('test-repo:sveltia-cms-test');
-  });
-
-  it('uses the repository’s database for another backend', async () => {
-    const { getBackupDatabaseName } = await import('./test');
-
-    expect(
-      getBackupDatabaseName(
-        /** @type {any} */ ({ name: 'github', repository: { databaseName: 'github:a/b' } }),
-      ),
-    ).toBe('github:a/b');
-    expect(getBackupDatabaseName(/** @type {any} */ ({ name: 'local' }))).toBeUndefined();
-    expect(getBackupDatabaseName(undefined)).toBeUndefined();
   });
 });

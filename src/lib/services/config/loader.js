@@ -10,6 +10,7 @@ import {
   SUPPORTED_TYPES,
 } from '$lib/services/config/constants';
 import { parseTOML, parseYAML } from '$lib/services/contents/file/parse';
+import { tomlLibrary } from '$lib/services/contents/file/toml';
 import { env } from '$lib/services/user/env.svelte';
 import { isSecureURL } from '$lib/services/utils/networking';
 import { makeLink } from '$lib/services/utils/string';
@@ -45,6 +46,39 @@ const requestFile = (url) => {
   requestURL.searchParams.set('_', Date.now().toString());
 
   return fetch(requestURL);
+};
+
+/**
+ * Parse the text of a configuration file. A TOML file needs the TOML library loaded first, with
+ * `tomlLibrary.load()`.
+ * @param {string} text File content.
+ * @param {string} type MIME type: one of {@link SUPPORTED_TYPES}.
+ * @returns {object} Configuration.
+ * @throws {Error} When parsing has failed, or the file doesn’t hold an object.
+ */
+export const parseConfigText = (text, type) => {
+  /** @type {unknown} */
+  let result;
+
+  try {
+    if (type === 'application/json') {
+      result = JSON.parse(text);
+    } else if (type === 'application/toml') {
+      result = parseTOML(text);
+    } else {
+      result = parseYAML(text, { merge: true, maxAliasCount: -1 });
+    }
+  } catch (ex) {
+    throw new Error(_('config.error.parse_failed'), { cause: ex });
+  }
+
+  if (!isObject(result)) {
+    throw new Error(_('config.error.parse_failed'), {
+      cause: new Error(_('config.error.parse_failed_invalid_object')),
+    });
+  }
+
+  return /** @type {object} */ (result);
 };
 
 /**
@@ -97,43 +131,35 @@ export const fetchFile = async (
     });
   }
 
-  let schemaMissing = false;
-  /** @type {object} */
-  let result;
+  // The TOML parser is fetched separately, which counts as retrieving the file rather than parsing
+  // it if it fails
+  if (type === 'application/toml') {
+    try {
+      await tomlLibrary.load();
+    } catch (ex) {
+      throw new Error(errorMessage, { cause: ex });
+    }
+  }
+
+  /** @type {string} */
+  let text;
 
   try {
-    if (type === 'application/json') {
-      result = await response.json();
-
-      if (isObject(result) && result.$schema !== SCHEMA_URL) {
-        schemaMissing = true;
-      }
-    } else {
-      const text = await response.text();
-
-      if (type === 'application/toml') {
-        result = parseTOML(text);
-
-        if (!text.includes(`#:schema ${SCHEMA_URL}`)) {
-          schemaMissing = true;
-        }
-      } else {
-        result = parseYAML(text, { merge: true, maxAliasCount: -1 });
-
-        if (!text.includes(`# yaml-language-server: $schema=${SCHEMA_URL}`)) {
-          schemaMissing = true;
-        }
-      }
-    }
+    text = await response.text();
   } catch (ex) {
     throw new Error(_('config.error.parse_failed'), { cause: ex });
   }
 
-  if (!isObject(result)) {
-    throw new Error(_('config.error.parse_failed'), {
-      cause: new Error(_('config.error.parse_failed_invalid_object')),
-    });
-  }
+  const result = parseConfigText(text, type);
+
+  const schemaMissing =
+    type === 'application/json'
+      ? /** @type {Record<string, any>} */ (result).$schema !== SCHEMA_URL
+      : !text.includes(
+          type === 'application/toml'
+            ? `#:schema ${SCHEMA_URL}`
+            : `# yaml-language-server: $schema=${SCHEMA_URL}`,
+        );
 
   if (showSchemaTip && schemaMissing) {
     // eslint-disable-next-line no-console

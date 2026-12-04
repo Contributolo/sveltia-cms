@@ -5,41 +5,20 @@ import {
   getDirectoryHandle,
   getScopedRootDirHandle,
   readFile,
+  readFileIfExists,
 } from '$lib/services/backends/fs/shared/handles';
 import { loadFiles } from '$lib/services/backends/fs/shared/load';
 import { saveChanges } from '$lib/services/backends/fs/shared/save';
+import {
+  TEST_BACKEND_NAME,
+  TEST_BACKEND_ROOT_DIR_NAME,
+} from '$lib/services/backends/fs/test-constants';
 import { dataLoaded } from '$lib/services/contents';
 import { env } from '$lib/services/user/env.svelte';
 
 /**
  * @import { Asset, BackendService, CommitResults, FileChange, User } from '$lib/types/private';
  */
-
-/**
- * Name of the directory in the origin private file system (OPFS) where the entry and asset files
- * are stored.
- */
-export const TEST_BACKEND_ROOT_DIR_NAME = 'sveltia-cms-test';
-/**
- * Name of the test backend.
- */
-export const TEST_BACKEND_NAME = 'test-repo';
-/**
- * Name of the IndexedDB database holding the test backend’s draft backups. The backend has no
- * repository, which would otherwise give the database its name.
- */
-export const TEST_BACKEND_DATABASE_NAME = `${TEST_BACKEND_NAME}:${TEST_BACKEND_ROOT_DIR_NAME}`;
-
-/**
- * Get the name of the IndexedDB database holding the draft backups of the given backend.
- * @param {BackendService | null | undefined} backend Backend service.
- * @returns {string | undefined} Repository database name, {@link TEST_BACKEND_DATABASE_NAME} for
- * the test backend, which has no repository, or an empty value if the backend has no database.
- */
-export const getBackupDatabaseName = (backend) =>
-  backend?.name === TEST_BACKEND_NAME
-    ? TEST_BACKEND_DATABASE_NAME
-    : backend?.repository?.databaseName;
 
 const label = 'Test';
 /**
@@ -131,6 +110,15 @@ const fetchBlob = async ({ path }) => {
 };
 
 /**
+ * Read the text of a single file from the file system, e.g. the private configuration file.
+ * @param {string} path File path, relative to the project’s root directory.
+ * @returns {Promise<string | undefined>} File content, or `undefined` if the file doesn’t exist or
+ * the root directory handle is not available.
+ */
+const fetchFileText = async (path) =>
+  rootDirHandle ? (await readFileIfExists(rootDirHandle, path))?.text() : undefined;
+
+/**
  * @type {BackendService}
  */
 export default {
@@ -142,5 +130,6 @@ export default {
   signOut,
   fetchFiles,
   fetchBlob,
+  fetchFileText,
   commitChanges,
 };

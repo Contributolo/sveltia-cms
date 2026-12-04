@@ -2076,6 +2076,43 @@ location: 場所
 # {$latitude} and {$longitude} are the formatted coordinate values displayed on the map
 map_lat_lng: 緯度 {$latitude}、経度 {$longitude} の地図
 
+# Metadata of an asset kept in a file of its own in the `.sveltia/media` folder, e.g. the credit of
+# a stock photo, shown and edited in the asset information panel
+asset_metadata:
+  credit: クレジット
+  source: 出典
+  alt: 代替テキスト
+  edit: メタデータを編集
+  # Help text below the Credit field of the Edit Metadata dialog
+  credit_hint: テキストとリンクのみが保持されます。
+  # Label of the Alternative Text field for one of the site’s locales
+  # {$locale} is the language name, e.g. `English`
+  alt_in_locale: 代替テキスト ({$locale})
+  description: 説明
+  # Label of the Description field for one of the site’s locales
+  # {$locale} is the language name, e.g. `English`
+  description_in_locale: 説明 ({$locale})
+  license: ライセンス
+  license_name: ライセンス名
+  license_url: ライセンスの URL
+  # Focal point of an image: the part kept in view when the image is cropped
+  focal_point: フォーカルポイント
+  # Shown below the image in the Edit Metadata dialog
+  focal_point_hint: 画像をトリミングしても表示しておきたい部分を、クリックして指定します。
+  focal_point_reset: 中央に戻す
+  # Position of the focal point, read out by screen readers and shown in the asset info panel
+  # {$x} and {$y} are percentages from the left and the top of the image
+  focal_point_value: '左から {$x}%、上から {$y}%'
+  # Label of a localized custom property for one of the site’s locales
+  # {$label} is the property’s label, and {$locale} the language name, e.g. `English`
+  field_in_locale: '{$label} ({$locale})'
+  tags: タグ
+  # Text box in the Edit Metadata dialog to give the asset a tag of the user’s own
+  new_tag: 新しいタグ
+  add_tag: タグを追加
+  # Checkbox in the dialog replacing an asset that has metadata
+  clear_on_replace: クレジットやタグなどのメタデータを消去
+
 # ==============================================================================
 # List and Object Field Controls
 # ==============================================================================
@@ -2435,6 +2472,12 @@ config:
     missing_api_root: '`api_root` オプションが定義されていません。Forgejo バックエンドではこの設定が必須です。'
     invalid_root_dir: 設定されているルートディレクトリが正しくありません。この設定は「..」を含まない、リポジトリ内のパスでなければなりません。
     invalid_root_dir_branch: '設定されているルートディレクトリは `editorial_workflow` および `preview` 公開モードのブランチ名に使用できません。パスの各部分は、ドットで始まったり「.lock」で終わったりせず、スペースやコロン、アスタリスクなどの特殊文字を含まないようにしてください。'
+    # Don’t localize `private_config` and `.sveltia/config.yml`
+    invalid_private_config: '`private_config` オプションが正しくありません。この設定は `.sveltia/config.yml` のような、リポジトリ内の YAML、TOML、JSON ファイルへのパスでなければなりません。'
+    # {$path} is the path to the private configuration file; Don’t localize `private_config`
+    private_config_not_found: 非公開設定ファイル「{$path}」が見つかりませんでした。`private_config` オプションと、リポジトリへのアクセス権を確認してください。
+    # {$path} is the path to the private configuration file
+    private_config_parse_failed: 非公開設定ファイル「{$path}」を解析できませんでした。
     path_outside_root_dir: パス「{$path}」はルートディレクトリの外を指しています。CMS はルートディレクトリの外のファイルを一覧表示できません。
     oauth_implicit_flow: 設定されている認証方式 (暗黙的フロー) は Sveltia CMS では非対応です。代わりに他の <a>認証方法</a> を使用してください。
     github_pkce_unsupported: GitHub の制約により PKCE 認証はまだサポートされていません。代わりに他の <a>認証方法</a> を使用してください。

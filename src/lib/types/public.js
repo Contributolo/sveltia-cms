@@ -163,10 +163,52 @@
  * This option is available for compatibility with the Cloudinary and Uploadcare media storage
  * providers, but you can simply use the `multiple` option for the File/Image field types instead,
  * which takes precedence over this option.
+ * @property {boolean} [metadata] Whether to keep the metadata of an asset, such as the credit and
+ * source of a stock photo, in a JSON file of its own in the `.sveltia/media` folder, which mirrors
+ * the repository, e.g. `.sveltia/media/static/images/photo.jpg.json`. The files are written when a
+ * stock photo is imported. Whether or not the option is enabled, an existing metadata file is moved
+ * or deleted along with its asset. Default: `false`.
+ * @property {AssetMetadataField[]} [fields] Custom properties of the asset metadata, which are
+ * shown and edited along with the credit, alternative text and the rest, and stored in the `fields`
+ * object of the metadata file of an asset.
+ * @property {AssetTagOptions} [tags] Collection whose entries are the tags an asset can be given
+ * in its metadata, like the options of a Relation field. Without it, any tag can be entered, and
+ * the tags already given to the other assets are suggested.
  * @see https://decapcms.org/docs/widgets/#File
  * @see https://decapcms.org/docs/widgets/#Image
  * @see https://sveltiacms.app/docs/fields/file
  * @see https://sveltiacms.app/docs/fields/image
+ */
+
+/**
+ * Custom property of the asset metadata.
+ * @typedef {object} AssetMetadataField
+ * @property {string} name Property name, the key of the value in the `fields` object of the
+ * metadata file.
+ * @property {string} [label] Label shown in the UI. Default: `name`.
+ * @property {'string' | 'text' | 'number' | 'boolean' | 'select'} [widget] Type of the value: a
+ * single line of text, multiple lines of text, a number, a yes/no switch, or one of the `options`.
+ * Default: `string`.
+ * @property {boolean} [i18n] Whether a `string` or `text` value is written in each of the site’s
+ * locales, like the alternative text. Default: `false`.
+ * @property {(string | { label?: string, value: string })[]} [options] Options of a `select` value:
+ * a value, or a value with the label shown in the UI, which defaults to the value.
+ */
+
+/**
+ * Options of the tags an asset can be given in its metadata, taken from the entries of a
+ * collection like the options of a Relation field.
+ * @typedef {object} AssetTagOptions
+ * @property {string} collection Referenced collection name. Use `_singletons` for the singleton
+ * collection.
+ * @property {string} [file] Referenced file identifier for a file/singleton collection, whose List
+ * field holds the tags.
+ * @property {FieldKeyPath | string} [value_field] Field name to be stored as the tag, or `{{slug}}`
+ * (entry slug). Default: `{{slug}}`.
+ * @property {(FieldKeyPath | string)[]} [display_fields] Name of fields to be displayed. Default:
+ * `value_field` field value or the referenced collection’s `identifier_field`.
+ * @property {(FieldKeyPath | string)[]} [search_fields] Name of fields to be searched. Default:
+ * `display_fields` field value.
  */
 
 /**
@@ -2320,6 +2362,8 @@
  * @property {string} [update] Message to be used when existing entries are updated.
  * @property {string} [delete] Message to be used when existing entries are deleted.
  * @property {string} [uploadMedia] Message to be used when new files are uploaded/updated.
+ * @property {string} [updateMedia] Message to be used when the metadata of existing files, such as
+ * the credit or alternative text, is updated. Default: `Update “{{path}}”`.
  * @property {string} [deleteMedia] Message to be used when existing files are deleted.
  * @property {string} [openAuthoring] Message to be used when committed via a forked repository.
  * @see https://decapcms.org/docs/configuration-options/#commit-message-templates
@@ -2344,6 +2388,15 @@
  * end with `.lock` or contain a space or a character Git doesn’t allow in a branch name, such as
  * `:` or `*`. Default: the repository root. See the
  * [documentation](https://sveltiacms.app/docs/backends#monorepos) for details.
+ * @property {string} [private_config] Path to a private configuration file in the repository,
+ * relative to the project’s root directory, e.g. `.sveltia/config.yml`. Once a user has signed in,
+ * the CMS reads the file with the user’s credentials and merges it into this configuration, so the
+ * collections and other options it holds don’t have to be published along with the CMS. The file
+ * can be in YAML, TOML or JSON format, told by its extension. Its `backend` option is ignored.
+ * Without the file, this configuration only needs the `backend` option. It keeps the content model
+ * private only if the repository is private, and the file mustn’t be published with the site. See
+ * the [documentation](https://sveltiacms.app/docs/config-basics#private-configuration) for
+ * details.
  * @property {string} [site_domain] Site domain used for OAuth, which will be included in the
  * `site_id` param to be sent to the API endpoint. Default: [current
  * hostname](https://developer.mozilla.org/en-US/docs/Web/API/Location/hostname) (or
@@ -2514,8 +2567,9 @@
  * @property {string} [auth_endpoint] OAuth base URL path. Default: `login/oauth/authorize`.
  * @property {string} [app_id] OAuth application ID. Required for OAuth sign-in; without one, users
  * can still sign in with a personal access token.
- * @property {'' | 'additions'} [auth_type] Sign-in method. The default is an empty string, which is
- * OAuth sign-in with PKCE or a personal access token. `additions` signs users in with [Sveltia CMS
+ * @property {'' | 'pkce' | 'additions'} [auth_type] Sign-in method. The default is an empty string,
+ * which is OAuth sign-in with PKCE or a personal access token. `pkce` means the same, as OAuth
+ * sign-in on Gitea and Forgejo always uses PKCE. `additions` signs users in with [Sveltia CMS
  * Additions](https://github.com/sveltia/sveltia-cms-additions) instead: it manages the accounts and
  * roles, and hands out tokens of the site’s bot accounts, so users don’t need an account on the
  * instance. `base_url` is then the URL of the service.
@@ -2577,6 +2631,15 @@
  * like a collection’s `folder` or the `media_folder`, is then relative to this directory, and files
  * outside it are not shown. Default: the repository root. See the
  * [documentation](https://sveltiacms.app/docs/backends#monorepos) for details.
+ * @property {string} [private_config] Path to a private configuration file in the repository,
+ * relative to the project’s root directory, e.g. `.sveltia/config.yml`. Once a user has signed in,
+ * the CMS reads the file with the user’s credentials and merges it into this configuration, so the
+ * collections and other options it holds don’t have to be published along with the CMS. The file
+ * can be in YAML, TOML or JSON format, told by its extension. Its `backend` option is ignored.
+ * Without the file, this configuration only needs the `backend` option. It keeps the content model
+ * private only if the repository is private, and the file mustn’t be published with the site. See
+ * the [documentation](https://sveltiacms.app/docs/config-basics#private-configuration) for
+ * details.
  * @see https://decapcms.org/docs/test-backend/
  * @see https://sveltiacms.app/docs/backends/test
  */
@@ -3288,7 +3351,8 @@
  * @property {Blob | undefined} file Contents of the file, for a control that needs the bytes, such
  * as one deriving a thumbnail. It’s `undefined` for an external URL.
  * @property {string | undefined} credit Attribution HTML for a stock photo, including the
- * photographer and service links, if the pick comes from a stock photo service.
+ * photographer and service links, if the pick comes from a stock photo service, or is an existing
+ * asset whose metadata has a credit.
  */
 
 /**

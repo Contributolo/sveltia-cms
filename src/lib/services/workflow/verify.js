@@ -1,9 +1,12 @@
-import { _ } from '@sveltia/i18n';
-
 import { getAssetFolder } from '$lib/services/assets/folders';
+import {
+  getAssetMetadataFile,
+  getAssetMetadataPath,
+  getAssetPathFromMetadataPath,
+  isAssetMetadataPath,
+} from '$lib/services/assets/metadata';
 import { isInCmsFolder } from '$lib/services/assets/reserved';
 import { allAssets } from '$lib/services/assets/state';
-import { getErrorMessage } from '$lib/services/backends/git/shared/errors';
 import { toFileListItem } from '$lib/services/backends/git/shared/tree';
 import { createFileList } from '$lib/services/backends/process';
 import { findEntryByPaths } from '$lib/services/contents';
@@ -18,6 +21,7 @@ import { planCascadeDelete } from '$lib/services/contents/entry/relations/cascad
 import { collectRenameTargets } from '$lib/services/contents/entry/relations/cascade/update';
 import { getDeletionSelection, getEditedCompanionPaths } from '$lib/services/workflow';
 import { getEntryAssetVersion, getUsedAssetPaths } from '$lib/services/workflow/assets';
+import { PUBLISH_REFUSED } from '$lib/services/workflow/errors';
 
 /**
  * @import {
@@ -31,12 +35,6 @@ import { getEntryAssetVersion, getUsedAssetPaths } from '$lib/services/workflow/
  * WorkflowMergeState,
  * } from '$lib/types/private';
  */
-
-/**
- * Message of the error thrown when publishing is refused, whose `cause` is a
- * {@link PublishRefusal}.
- */
-export const PUBLISH_REFUSED = 'publish_refused';
 
 /**
  * Why publishing an entry was refused.
@@ -80,11 +78,16 @@ const getPathChanges = (files) =>
 /**
  * Classify the given path the way the file list is built on load.
  * @param {string} path File path.
- * @returns {{ type: 'entry', collectionName: string } | { type: 'asset' } | undefined} Entry
- * file with the collection it belongs to, asset file, or `undefined` for anything else, including
- * Git config files, which the CMS never commits to a workflow branch.
+ * @returns {{ type: 'entry', collectionName: string } | { type: 'asset' } | { type:
+ * 'assetMetadata' } | undefined} Entry file with the collection it belongs to, asset file, asset
+ * metadata file, or `undefined` for anything else, including Git config files, which the CMS never
+ * commits to a workflow branch.
  */
 const classifyPath = (path) => {
+  if (isAssetMetadataPath(path)) {
+    return { type: 'assetMetadata' };
+  }
+
   const { entryFiles, assetFiles } = createFileList([toFileListItem(path)]);
 
   if (entryFiles.length) {
@@ -217,7 +220,8 @@ const getExpectedRewrites = async ({ entry, collection, updatedEntry, deletion, 
  * @param {InternalCollection | undefined} args.collection Collection the entry belongs to.
  * @param {Entry} args.updatedEntry Published version of the entry.
  * @returns {{ removedPaths: Set<string>, addedSHAs: Map<string, string> }} Paths the assets are
- * moved from, and the Git object ID of each asset keyed by the path it’s moved to.
+ * moved from, and the Git object ID of each asset keyed by the path it’s moved to. The latter
+ * includes the metadata files of the assets, which are moved along with them.
  */
 const getMovedAssets = ({ entry, collection, updatedEntry }) => {
   const { fileName } = entry.workflow;
@@ -247,8 +251,15 @@ const getMovedAssets = ({ entry, collection, updatedEntry }) => {
     assets
       .filter(({ path }) => path.startsWith(`${oldFolderPath}/`))
       .forEach(({ path, sha }) => {
+        const newPath = `${newFolderPath}${path.slice(oldFolderPath.length)}`;
+        const metadataFile = getAssetMetadataFile(path);
+
         removedPaths.add(path);
-        addedSHAs.set(`${newFolderPath}${path.slice(oldFolderPath.length)}`, sha);
+        addedSHAs.set(newPath, sha);
+
+        if (metadataFile) {
+          addedSHAs.set(getAssetMetadataPath(newPath), metadataFile.sha);
+        }
       });
   });
 
@@ -266,11 +277,14 @@ const getMovedAssets = ({ entry, collection, updatedEntry }) => {
  * published entry, which are removed when it’s deleted, or moved as they are when it’s moved; the
  * files of the other entries the CMS rewrites along with it, exactly as it writes them (see
  * {@link getExpectedRewrites}); and the entries of other collections created or edited from a
- * Relation field of the entry, which the board lists on the entry’s card. A new one has to be new
- * on the configured branch as well: one that has appeared there since would be overwritten. An
- * edited one can have its published files changed or removed, a locale turned off removing one,
- * and new ones added for a locale turned on, but not have a published file added: that’s an entry
- * that has appeared on the configured branch since.
+ * Relation field of the entry, which the board lists on the entry’s card. The metadata files of the
+ * assets in `.sveltia/media` follow their assets: removed or moved as is along with them, or
+ * written or cleared for an asset the pull request uploads for the entry, e.g. the credit of a
+ * stock photo. A
+ * new one has to be new on the configured branch as well: one that has appeared there since would
+ * be overwritten. An edited one can have its published files changed or removed, a locale turned
+ * off removing one, and new ones added for a locale turned on, but not have a published file added:
+ * that’s an entry that has appeared on the configured branch since.
  *
  * The content of the files is that of the pull request as loaded, which is that of the commit the
  * merge is pinned to: see {@link verifyMergeState}.
@@ -359,6 +373,33 @@ export const findUnexpectedChanges = async (entry, files) => {
 
     if (!kind) {
       return false;
+    }
+
+    // The metadata file of an asset is removed, or moved as is, along with the asset. One left
+    // where a new asset is uploaded is removed as well. An asset the entry uses, which the pull
+    // request uploads, can come with metadata of its own, such as the credit of a stock photo,
+    // which can also be edited or cleared in the entry, e.g. that of a published photo replaced
+    // with another file
+    if (kind.type === 'assetMetadata') {
+      const assetPath = getAssetPathFromMetadataPath(path);
+
+      if (change === 'removed') {
+        return (
+          deletedAssetPaths.has(assetPath) ||
+          movedAssetPaths.has(assetPath) ||
+          usedAssetPaths.has(assetPath)
+        );
+      }
+
+      const sha = movedAssetSHAs.get(path);
+
+      // A moved asset keeps its metadata as published; a file left at its new path may have been
+      // written over with it
+      if (movedAssetSHAs.has(assetPath)) {
+        return sha !== undefined && branchFiles.get(path)?.sha === sha;
+      }
+
+      return usedAssetPaths.has(assetPath);
     }
 
     // Nothing in the folder the CMS is served from is an asset of an entry, whatever the change
@@ -455,25 +496,4 @@ export const checkReviewedHead = (entry, headSHA) => {
   if (entry.workflow.pullRequest.headSHA !== headSHA) {
     throw createRefusal({ reason: 'entry_changed', paths: [] });
   }
-};
-
-/**
- * Get the message to show when an Editorial Workflow action has failed. A refused publish says what
- * the pull request holds, and a localized error from the backend what stands in the way, e.g.
- * another request open from the workflow branch, neither of which trying again would change. See
- * {@link getErrorMessage}.
- * @param {any} ex Error thrown by the action.
- * @param {string} fallback I18n key of the message for any other failure.
- * @returns {string} Localized message.
- */
-export const getWorkflowErrorMessage = (ex, fallback) => {
-  if (ex?.message !== PUBLISH_REFUSED) {
-    return getErrorMessage(ex, fallback);
-  }
-
-  return _(
-    /** @type {PublishRefusal} */ (ex.cause).reason === 'entry_changed'
-      ? 'workflow.publish_refused_entry_changed'
-      : 'workflow.publish_refused_other_changes',
-  );
 };

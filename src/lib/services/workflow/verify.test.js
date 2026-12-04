@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 
 import { getAssetFolder } from '$lib/services/assets/folders';
+import { assetMetadataFiles } from '$lib/services/assets/metadata';
 import { findEntriesByAssets } from '$lib/services/assets/references';
 import { allAssets } from '$lib/services/assets/state';
-import { createLocalizedError } from '$lib/services/backends/git/shared/errors';
 import { allEntries, findEntryByPaths } from '$lib/services/contents';
 import { getCollection } from '$lib/services/contents/collection';
 import { buildNestedMoveChanges } from '$lib/services/contents/collection/nested/move';
@@ -13,11 +13,10 @@ import { buildTargetChanges } from '$lib/services/contents/entry/cascade';
 import { planCascadeDelete } from '$lib/services/contents/entry/relations/cascade/delete';
 import { collectRenameTargets } from '$lib/services/contents/entry/relations/cascade/update';
 import { allUnpublishedEntries } from '$lib/services/workflow';
+import { PUBLISH_REFUSED } from '$lib/services/workflow/errors';
 import {
   checkReviewedHead,
   findUnexpectedChanges,
-  getWorkflowErrorMessage,
-  PUBLISH_REFUSED,
   verifyMergeState,
 } from '$lib/services/workflow/verify';
 
@@ -449,6 +448,185 @@ describe('workflow/verify', () => {
         originalEntry: published,
         savingEntry: entry,
       });
+    });
+
+    test('allows the metadata files of the assets to be removed and moved along', async () => {
+      const published = createPublishedEntry('hello', ['content/posts/hello/index.md']);
+
+      mockPublishedEntries([published]);
+      vi.mocked(getAssetFolder).mockReturnValue(/** @type {any} */ ({ entryRelative: true }));
+      vi.mocked(getMovedFolders).mockReturnValue(new Map([['static/hello', 'static/hello-world']]));
+      allAssets.current = /** @type {any[]} */ ([
+        { path: 'static/hello/cover.png', sha: 'cover' },
+        { path: 'static/hello/photo.png', sha: 'photo' },
+        { path: 'static/other.png', sha: 'other' },
+      ]);
+      assetMetadataFiles.current = /** @type {any[]} */ ([
+        { path: '.sveltia/media/static/hello/cover.png.json', sha: 'cover-meta' },
+        { path: '.sveltia/media/static/hello/photo.png.json', sha: 'photo-meta' },
+        { path: '.sveltia/media/static/other.png.json', sha: 'other-meta' },
+      ]);
+
+      const entry = createEntry({
+        slug: 'hello-world',
+        subPath: 'hello-world/index',
+        paths: ['content/posts/hello-world/index.md'],
+        previousPaths: ['content/posts/hello/index.md'],
+        files: [
+          { path: 'static/hello-world/cover.png', sha: 'cover' },
+          { path: 'static/hello-world/photo.png', sha: 'photo' },
+          { path: '.sveltia/media/static/hello-world/cover.png.json', sha: 'cover-meta' },
+          // Changed on the way
+          { path: '.sveltia/media/static/hello-world/photo.png.json', sha: 'tampered' },
+          { path: '.sveltia/media/static/hello-world/extra.png.json', sha: 'other-meta' },
+        ],
+      });
+
+      expect(
+        await findUnexpectedChanges(entry, [
+          {
+            path: 'content/posts/hello-world/index.md',
+            status: 'renamed',
+            mode,
+            previousPath: 'content/posts/hello/index.md',
+          },
+          {
+            path: 'static/hello-world/cover.png',
+            status: 'renamed',
+            mode,
+            previousPath: 'static/hello/cover.png',
+          },
+          {
+            path: '.sveltia/media/static/hello-world/cover.png.json',
+            status: 'renamed',
+            mode,
+            previousPath: '.sveltia/media/static/hello/cover.png.json',
+          },
+          {
+            path: 'static/hello-world/photo.png',
+            status: 'renamed',
+            mode,
+            previousPath: 'static/hello/photo.png',
+          },
+          { path: '.sveltia/media/static/hello/photo.png.json', status: 'removed' },
+          { path: '.sveltia/media/static/hello-world/photo.png.json', status: 'added', mode },
+          // Nothing outside the entry’s folder moves with it
+          { path: '.sveltia/media/static/other.png.json', status: 'removed' },
+          { path: '.sveltia/media/static/hello-world/extra.png.json', status: 'added', mode },
+          // Nor is a metadata file changed in place, unless it’s written over with the metadata of
+          // the asset moved there
+          { path: '.sveltia/media/static/logo.png.json', status: 'modified', mode },
+        ]),
+      ).toEqual([
+        '.sveltia/media/static/hello-world/photo.png.json',
+        '.sveltia/media/static/other.png.json',
+        '.sveltia/media/static/hello-world/extra.png.json',
+        '.sveltia/media/static/logo.png.json',
+      ]);
+
+      // A moved asset the entry uses doesn’t get metadata of any other content
+      mockUsedAssets(['static/hello-world/cover.png', 'static/hello-world/photo.png']);
+
+      expect(
+        await findUnexpectedChanges(entry, [
+          {
+            path: 'static/hello-world/photo.png',
+            status: 'renamed',
+            mode,
+            previousPath: 'static/hello/photo.png',
+          },
+          { path: '.sveltia/media/static/hello/photo.png.json', status: 'removed' },
+          { path: '.sveltia/media/static/hello-world/photo.png.json', status: 'added', mode },
+        ]),
+      ).toEqual(['.sveltia/media/static/hello-world/photo.png.json']);
+
+      // A file left behind at the new path, written over
+      expect(
+        await findUnexpectedChanges(entry, [
+          { path: '.sveltia/media/static/hello/cover.png.json', status: 'removed' },
+          { path: '.sveltia/media/static/hello-world/cover.png.json', status: 'modified', mode },
+        ]),
+      ).toEqual([]);
+
+      assetMetadataFiles.current = [];
+    });
+
+    test('allows the metadata of an asset the pull request uploads to be cleared', async () => {
+      mockPublishedEntries([createPublishedEntry('hello', ['content/posts/hello.md'])]);
+      mockUsedAssets(['static/barn.png', 'static/kite.png', 'static/logo.png']);
+
+      expect(
+        await findUnexpectedChanges(createEntry(), [
+          { path: 'content/posts/hello.md', status: 'modified', mode },
+          // A published photo replaced with another file, whose metadata is cleared in the entry
+          { path: 'static/barn.png', status: 'modified', mode },
+          { path: '.sveltia/media/static/barn.png.json', status: 'removed' },
+          // The metadata of a published asset the entry uses, but the pull request doesn’t upload
+          { path: '.sveltia/media/static/kite.png.json', status: 'modified', mode },
+          { path: '.sveltia/media/static/logo.png.json', status: 'removed' },
+        ]),
+      ).toEqual(['.sveltia/media/static/kite.png.json', '.sveltia/media/static/logo.png.json']);
+    });
+
+    test('allows the metadata file left where a new asset is uploaded to be removed', async () => {
+      mockPublishedEntries([createPublishedEntry('hello', ['content/posts/hello.md'])]);
+      mockUsedAssets(['static/kite.png']);
+
+      expect(
+        await findUnexpectedChanges(createEntry(), [
+          { path: 'content/posts/hello.md', status: 'modified', mode },
+          { path: 'static/kite.png', status: 'added', mode },
+          { path: '.sveltia/media/static/kite.png.json', status: 'removed' },
+          // Not of an asset the pull request adds, or one the entry uses
+          { path: 'static/stray.png', status: 'added', mode },
+          { path: '.sveltia/media/static/stray.png.json', status: 'removed' },
+          { path: '.sveltia/media/static/logo.png.json', status: 'removed' },
+        ]),
+      ).toEqual([
+        'static/stray.png',
+        '.sveltia/media/static/stray.png.json',
+        '.sveltia/media/static/logo.png.json',
+      ]);
+    });
+
+    test('allows the metadata file of an asset uploaded for the entry', async () => {
+      mockPublishedEntries([createPublishedEntry('hello', ['content/posts/hello.md'])]);
+      mockUsedAssets(['static/kite.png', 'static/logo.png']);
+
+      expect(
+        await findUnexpectedChanges(createEntry(), [
+          { path: 'content/posts/hello.md', status: 'modified', mode },
+          { path: 'static/kite.png', status: 'added', mode },
+          { path: '.sveltia/media/static/kite.png.json', status: 'added', mode },
+          // Replaced with a stock photo
+          { path: 'static/logo.png', status: 'modified', mode },
+          { path: '.sveltia/media/static/logo.png.json', status: 'modified', mode },
+          // Not of an asset the entry uses, nor one the pull request uploads
+          { path: '.sveltia/media/static/other.png.json', status: 'added', mode },
+          { path: 'static/stray.png', status: 'added', mode },
+          { path: '.sveltia/media/static/stray.png.json', status: 'added', mode },
+        ]),
+      ).toEqual([
+        '.sveltia/media/static/other.png.json',
+        'static/stray.png',
+        '.sveltia/media/static/stray.png.json',
+      ]);
+    });
+
+    test('allows the metadata files of the assets of a deleted entry to be removed', async () => {
+      mockPublishedEntries([createPublishedEntry('hello', ['content/posts/hello.md'])]);
+      vi.mocked(getEntryRelativeAssets).mockReturnValue(
+        /** @type {any} */ ([{ path: 'static/hello/cover.png' }]),
+      );
+
+      expect(
+        await findUnexpectedChanges(createEntry({ status: 'pending_deletion' }), [
+          { path: 'content/posts/hello.md', status: 'removed' },
+          { path: 'static/hello/cover.png', status: 'removed' },
+          { path: '.sveltia/media/static/hello/cover.png.json', status: 'removed' },
+          { path: '.sveltia/media/static/other.png.json', status: 'removed' },
+        ]),
+      ).toEqual(['.sveltia/media/static/other.png.json']);
     });
 
     test('moves no asset along in a collection that doesn’t store them with the entries', async () => {
@@ -1131,58 +1309,6 @@ describe('workflow/verify', () => {
         expect(ex.message).toBe(PUBLISH_REFUSED);
         expect(ex.cause).toEqual({ reason: 'entry_changed', paths: [] });
       }
-    });
-  });
-
-  describe('getWorkflowErrorMessage', () => {
-    test('shows what a localized error says', () => {
-      expect(
-        getWorkflowErrorMessage(
-          createLocalizedError('The workflow branch is in use.', 'workflow.branch_in_use', {
-            number: '!3',
-          }),
-          'fallback',
-        ),
-      ).toBe('workflow.branch_in_use:{"number":"!3"}');
-    });
-
-    test('says why a publish was refused', () => {
-      expect(
-        getWorkflowErrorMessage(
-          new Error(PUBLISH_REFUSED, { cause: { reason: 'entry_changed', paths: [] } }),
-          'fallback',
-        ),
-      ).toBe('workflow.publish_refused_entry_changed');
-
-      expect(
-        getWorkflowErrorMessage(
-          new Error(PUBLISH_REFUSED, { cause: { reason: 'other_changes', paths: ['a'] } }),
-          'fallback',
-        ),
-      ).toBe('workflow.publish_refused_other_changes');
-    });
-
-    test('falls back for any other failure', () => {
-      expect(getWorkflowErrorMessage(new Error('Merge failed'), 'fallback')).toBe('fallback');
-      expect(getWorkflowErrorMessage(undefined, 'fallback')).toBe('fallback');
-    });
-
-    test('doesn’t show an API error’s own message', () => {
-      expect(
-        getWorkflowErrorMessage(
-          new Error('Server responded with an error', {
-            cause: { status: 409, message: 'Another open merge request already exists' },
-          }),
-          'fallback',
-        ),
-      ).toBe('fallback');
-
-      expect(
-        getWorkflowErrorMessage(
-          new Error('Failed to send the request', { cause: new TypeError('Failed to fetch') }),
-          'fallback',
-        ),
-      ).toBe('fallback');
     });
   });
 });
