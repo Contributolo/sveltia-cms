@@ -2176,6 +2176,43 @@ location: Ort
 # {$latitude} and {$longitude} are the formatted coordinate values displayed on the map
 map_lat_lng: Karte mit Breitengrad {$latitude}, Längengrad {$longitude}
 
+# Metadata of an asset kept in a file of its own in the `.sveltia/media` folder, e.g. the credit of
+# a stock photo, shown and edited in the asset information panel
+asset_metadata:
+  credit: Urhebernachweis
+  source: Quelle
+  alt: Alternativtext
+  edit: Metadaten bearbeiten
+  # Help text below the Credit field of the Edit Metadata dialog
+  credit_hint: Nur Text und Links bleiben erhalten.
+  # Label of the Alternative Text field for one of the site’s locales
+  # {$locale} is the language name, e.g. `English`
+  alt_in_locale: Alternativtext ({$locale})
+  description: Beschreibung
+  # Label of the Description field for one of the site’s locales
+  # {$locale} is the language name, e.g. `English`
+  description_in_locale: Beschreibung ({$locale})
+  license: Lizenz
+  license_name: Name der Lizenz
+  license_url: URL der Lizenz
+  # Focal point of an image: the part kept in view when the image is cropped
+  focal_point: Fokuspunkt
+  # Shown below the image in the Edit Metadata dialog
+  focal_point_hint: Klicken Sie auf das Bild, um den Teil festzulegen, der beim Zuschneiden sichtbar bleibt.
+  focal_point_reset: Auf Mitte zurücksetzen
+  # Position of the focal point, read out by screen readers and shown in the asset info panel
+  # {$x} and {$y} are percentages from the left and the top of the image
+  focal_point_value: '{$x} % von links, {$y} % von oben'
+  # Label of a localized custom property for one of the site’s locales
+  # {$label} is the property’s label, and {$locale} the language name, e.g. `English`
+  field_in_locale: '{$label} ({$locale})'
+  tags: Schlagwörter
+  # Text box in the Edit Metadata dialog to give the asset a tag of the user’s own
+  new_tag: Neues Schlagwort
+  add_tag: Schlagwort hinzufügen
+  # Checkbox in the dialog replacing an asset that has metadata
+  clear_on_replace: Urhebernachweis, Schlagwörter und weitere Metadaten löschen
+
 # ==============================================================================
 # List and Object Field Controls
 # ==============================================================================
@@ -2545,6 +2582,12 @@ config:
     missing_api_root: Die Option `api_root` ist nicht definiert. Sie ist für das Forgejo-Backend erforderlich.
     invalid_root_dir: Das Stammverzeichnis ist ungültig. Es muss ein Pfad innerhalb des Repositorys sein, ohne „..“.
     invalid_root_dir_branch: Das Stammverzeichnis kann nicht in den Branch-Namen der Veröffentlichungsmodi `editorial_workflow` und `preview` verwendet werden. Kein Teil seines Pfads darf mit einem Punkt beginnen, auf „.lock“ enden oder ein Leerzeichen oder ein Sonderzeichen wie einen Doppelpunkt oder ein Sternchen enthalten.
+    # Don’t localize `private_config` and `.sveltia/config.yml`
+    invalid_private_config: Die Option `private_config` ist ungültig. Sie muss der Pfad zu einer YAML-, TOML- oder JSON-Datei innerhalb des Repositorys sein, etwa `.sveltia/config.yml`.
+    # {$path} is the path to the private configuration file; Don’t localize `private_config`
+    private_config_not_found: Die private Konfigurationsdatei „{$path}“ wurde nicht gefunden. Prüfen Sie die Option `private_config` und ob Sie Zugriff auf das Repository haben.
+    # {$path} is the path to the private configuration file
+    private_config_parse_failed: Die private Konfigurationsdatei „{$path}“ konnte nicht eingelesen werden.
     path_outside_root_dir: Der Pfad „{$path}“ führt aus dem Stammverzeichnis heraus, dort kann das CMS keine Dateien auflisten.
     oauth_implicit_flow: Die konfigurierte Authentifizierungsmethode (Implicit Flow) wird in Sveltia CMS nicht unterstützt. Verwenden Sie stattdessen eine andere <a>Authentifizierungsmethode</a>.
     github_pkce_unsupported: PKCE-Autorisierung wird aufgrund von Einschränkungen bei GitHub noch nicht unterstützt. Verwenden Sie stattdessen eine andere <a>Authentifizierungsmethode</a>.
