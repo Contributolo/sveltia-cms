@@ -265,10 +265,17 @@ additions:
     login: Benutzername oder E-Mail
     send: Link senden
     # {$login} is the username or email address the user entered
-    sent: Falls „{$login}“ zu einem Konto mit E-Mail-Adresse gehört, wurde ein Anmeldelink an diese Adresse gesendet. Öffnen Sie den Link innerhalb von 15 Minuten in diesem Browser.
+    sent: Falls „{$login}“ zu einem Konto mit E-Mail-Adresse gehört, wurde ein Anmeldelink an diese Adresse gesendet. Öffnen Sie innerhalb von 15 Minuten den Link in diesem Browser oder geben Sie hier den Code aus der E-Mail ein.
+    # The 8-digit code the email carries along with the link, to type here when the email is read on another device
+    code: Code aus der E-Mail
     send_again: Erneut senden
     back: Zurück zur Anmeldung
-    other_browser: Dieser Anmeldelink funktioniert hier nicht. Öffnen Sie ihn in dem Browser, in dem Sie ihn angefordert haben, oder fordern Sie einen neuen an.
+    # Shown on a sign-in page that only asks for the email address, to sign in with a password instead
+    use_password: Mit Passwort anmelden
+    email: E-Mail
+    email_description: Geben Sie Ihre E-Mail-Adresse ein, und Sie erhalten per E-Mail einen Link zum Anmelden.
+    other_browser: Dieser Anmeldelink funktioniert hier nicht. Öffnen Sie ihn in dem Browser, in dem Sie ihn angefordert haben, oder geben Sie stattdessen dort den Code aus der E-Mail ein. Sie können auch einen neuen Link anfordern.
+    code_expired: Dieser Code funktioniert nicht mehr, da er abgelaufen ist, bereits verwendet wurde oder zu oft falsch eingegeben wurde. Fordern Sie einen neuen Link an.
   # The Account settings panel of a Sveltia CMS Additions user
   account:
     profile: Profil
@@ -396,6 +403,10 @@ additions:
       password: Passwort
       # {$service} is the Git host, e.g. GitHub, {$login} the username there
       provider: '{$service} ({$login})'
+      # Signing in with a link sent by email
+      email: E-Mail-Link
+      # Shown for a user who has no way to sign in
+      none: Keine
     actions: Aktionen
     you: (Sie)
     never: Nie
@@ -462,6 +473,8 @@ additions:
     account_username_description: Mit einem {$service}-Benutzernamen meldet sich der Benutzer mit diesem {$service}-Konto statt mit einem Passwort an.
     # {$name} is the user’s name, {$service} the Git host, e.g. GitHub
     account_required: '{$name} kann sich nur mit {$service} anmelden, daher kann der {$service}-Benutzername nicht entfernt werden. Setzen Sie zuerst das Passwort zurück, damit sich die Person mit einem Passwort anmelden kann.'
+    email_only: Anmeldung mit einem per E-Mail gesendeten Link
+    email_only_description: Die Person gibt auf der Anmeldeseite ihre E-Mail-Adresse ein und erhält einen Link, ohne temporäres Passwort. Mit „Passwort zurücksetzen“ können Sie ihr später trotzdem eines geben.
     adopt: Konto übernehmen
     sign_in:
       # {$service} is the Git host, e.g. GitHub
@@ -479,9 +492,24 @@ additions:
       email_description: Benutzer geben ihren Benutzernamen oder ihre E-Mail-Adresse ein und erhalten einen Link, der sie innerhalb von 15 Minuten im selben Browser anmeldet. Er wird nur an Benutzer mit E-Mail-Adresse gesendet, nicht an Benutzer mit temporärem Passwort.
       email_unavailable: Sveltia CMS Additions kann noch keine E-Mails senden. Nehmen Sie auf Cloudflare eine Domain in Email Service auf und fügen Sie dem Worker ein `send_email`-Binding namens `EMAIL` hinzu.
       email_page_unsaved: Anmeldelinks führen nur zu einer CMS-Seite, von der aus die Anmeldeeinstellungen gespeichert wurden, eine pro Domain. Speichern Sie sie hier, damit Links zu dieser Seite führen.
+      email_only_page: Auf der Anmeldeseite nur den E-Mail-Link anzeigen
+      email_only_page_description: Für eine Website, auf der sich alle per E-Mail anmelden. Die Anmeldeseite fragt nur nach einer E-Mail-Adresse, darunter steht für Admins ein Link zum Passwortformular.
+      # Shown when signing in with a link sent by email is being turned off while {$count} users
+      # can only sign in with it
+      email_only_warning: |
+        .input {$count :integer}
+        .match $count
+          one {{ Ein Benutzer kann sich nur mit einem per E-Mail gesendeten Link anmelden und kann sich nach dem Ausschalten nicht mehr anmelden, bis Sie das Passwort zurücksetzen. }}
+          *   {{ {$count} Benutzer können sich nur mit einem per E-Mail gesendeten Link anmelden und können sich nach dem Ausschalten nicht mehr anmelden, bis Sie ihre Passwörter zurücksetzen. }}
       email_sender: Absenderadresse
       email_sender_description: E-Mails werden von dieser Adresse gesendet. Sie muss zu einer Domain gehören, die für den E-Mail-Versand eingerichtet ist.
       email_sender_name: Absendername (optional)
+      # Label of the menu that chooses what sends email, e.g. Cloudflare Email Service or Resend
+      email_provider: E-Mail-Versand über
+      email_api_key: API-Schlüssel
+      email_api_key_description: Ein API-Schlüssel von Resend mit Sendeberechtigung oder ein Server-Token von Postmark. Der Wert wird verschlüsselt gespeichert und nicht erneut angezeigt.
+      email_api_key_saved: Ein API-Schlüssel ist gespeichert. Geben Sie nur dann einen neuen ein, wenn Sie ihn ersetzen möchten.
+      email_unavailable_providers: Sveltia CMS Additions kann noch keine E-Mails über Cloudflare Email Service senden. Nehmen Sie eine Domain in Email Service auf und fügen Sie dem Worker ein `send_email`-Binding namens `EMAIL` hinzu, oder wählen Sie Resend oder Postmark und geben Sie den zugehörigen API-Schlüssel ein.
       send_test_email: Test-E-Mail senden
       # {$email} is the address of the admin the test email was sent to
       test_email_sent: Eine Test-E-Mail wurde an {$email} gesendet.
@@ -528,6 +556,9 @@ additions:
       branch_bypassed: Rulesets schützen den Branch „{$branch}“, aber die App kann sie umgehen, sodass Bearbeitende weiterhin einen Force-Push darauf ausführen oder ihn löschen könnten. Entfernen Sie die App aus den Umgehungslisten dieser Rulesets.
       branch_unprotected: Kein Ruleset schützt den Branch „{$branch}“ vor Force-Pushes und Löschung, sodass Bearbeitende seinen Verlauf umschreiben oder ihn löschen könnten. Fügen Sie in den Repository-Einstellungen ein Ruleset hinzu, das beides blockiert, ohne die App auf der Umgehungsliste.
       repository_rules: Repository-Regeln öffnen
+      permissions_missing: Die App kann die Check-Runs und Deployments nicht lesen, über die Hosting-Dienste wie Cloudflare Pages und Vercel Deploy-Vorschauen melden, daher kann das CMS nicht auf diese verlinken. Geben Sie ihr in den App-Einstellungen auf GitHub unter Repository permissions Lesezugriff auf Checks und Deployments und bestätigen Sie dann die neuen Berechtigungen in den Installationseinstellungen.
+      app_permissions: App-Berechtigungen öffnen
+      installation_settings: Installationseinstellungen öffnen
       private_key: Privater Schlüssel
       private_key_description: Um den privaten Schlüssel zu ersetzen, erzeugen Sie in den App-Einstellungen auf GitHub einen neuen und laden Sie dann die heruntergeladene .pem-Datei hoch. Löschen Sie anschließend den alten Schlüssel dort.
       app_settings: App-Einstellungen öffnen
@@ -603,6 +634,8 @@ additions:
     current_origin_removed: Die zulässigen Domains müssen die Website enthalten, die Sie gerade verwenden.
     forbidden: Nur Admins können dies tun.
     invalid_credentials: Benutzername oder Passwort ist falsch.
+    # {$detail} is the reason Sveltia CMS Additions gives, in English
+    invalid_credentials_input: 'Die Zugangsdaten konnten nicht gespeichert werden: {$detail}'
     user_disabled: Dieses Konto ist deaktiviert. Wenden Sie sich an Ihren Admin.
     too_many_attempts: Zu viele Versuche. Bitte später erneut versuchen.
     wrong_password: Das aktuelle Passwort ist falsch.
@@ -654,17 +687,22 @@ additions:
     origin_not_allowed: Diese Website darf Sveltia CMS Additions nicht verwenden. Bitten Sie Ihren Admin, sie zu den zulässigen Domains hinzuzufügen.
     provider_mismatch: Sveltia CMS Additions ist mit einem anderen Git-Host verbunden, als diese Website verwendet. Bitten Sie Ihren Admin, die Konfiguration zu prüfen.
     invalid_grant: Dieser Anmeldelink funktioniert nicht mehr, da er abgelaufen ist oder bereits verwendet wurde. Fordern Sie einen neuen an.
+    invalid_email_code: Der Code ist falsch. Prüfen Sie den Code in der E-Mail und versuchen Sie es erneut.
     invalid_redirect_uri: Diese Website kann keine Anmeldelinks per E-Mail erhalten. Bitten Sie Ihren Admin, ihre Domain ohne Platzhalter zu den zulässigen Domains hinzuzufügen.
     unknown_cms_page: Anmeldelinks können noch nicht zu dieser Seite führen. Bitten Sie Ihren Admin, die Anmeldeeinstellungen einmal von dieser Seite aus zu speichern.
     email_sign_in_unavailable: Die Anmeldung mit einem per E-Mail gesendeten Link benötigt eine Absenderadresse, und Sveltia CMS Additions muss E-Mails senden können.
     invalid_email_sender: Die Absenderadresse ist ungültig, oder der Absendername ist länger als 100 Zeichen oder hat mehr als eine Zeile.
     email_unavailable: E-Mails können noch nicht gesendet werden. Speichern Sie zuerst eine Absenderadresse und stellen Sie sicher, dass Sveltia CMS Additions E-Mails senden kann.
     no_email: Ihr Konto hat keine E-Mail-Adresse, an die die Test-E-Mail gesendet werden könnte.
-    email_sender_not_verified: Die Domain der Absenderadresse ist nicht für den E-Mail-Versand eingerichtet. Nehmen Sie sie auf Cloudflare in Email Service auf.
+    email_sender_not_verified: Die Domain der Absenderadresse ist nicht für den E-Mail-Versand eingerichtet. Nehmen Sie sie in Cloudflare Email Service auf oder verifizieren Sie sie beim E-Mail-Anbieter.
     email_recipient_not_allowed: An diese Adresse kann keine E-Mail gesendet werden. Im Plan Cloudflare Workers Free erhalten nur verifizierte Zieladressen E-Mails.
     email_recipient_suppressed: An diese Adresse werden keine E-Mails gesendet, da frühere E-Mails an sie unzustellbar waren oder als Spam markiert wurden.
     email_rate_limited: Es wurden zu viele E-Mails gesendet. Bitte später erneut versuchen.
     email_send_failed: Die E-Mail konnte nicht gesendet werden. Bitte später erneut versuchen.
+    email_api_key_rejected: Der E-Mail-Anbieter akzeptiert den API-Schlüssel nicht. Stellen Sie sicher, dass er korrekt ist und E-Mails senden darf.
+    email_api_key_required: Geben Sie den API-Schlüssel des E-Mail-Anbieters ein.
+    invalid_email_api_key: Der API-Schlüssel ist ungültig. Fügen Sie ihn ohne Zeilenumbrüche erneut ein.
+    invalid_email_provider: Dieser E-Mail-Anbieter wird nicht unterstützt.
     # A user whose password an admin has reset signs in another way, e.g. with GitHub
     temporary_password: Ihr Passwort wurde zurückgesetzt. Melden Sie sich mit Ihrem Benutzernamen und dem temporären Passwort an, das Sie von Ihrem Admin erhalten haben, und legen Sie dann ein neues fest.
     # {$url} is the URL of the service
@@ -2353,6 +2391,9 @@ assets_dialog:
       one {{ {$count} Ordner ausgewählt }}
       *   {{ {$count} Ordner ausgewählt }}
   no_subfolders: Dieser Ordner enthält keine Unterordner.
+  # Shown at the root of Global Assets when the files uploaded there go to the field’s folder with
+  # template tags, like `{{media_folder}}/{{year}}/{{month}}`. {$path} is its public path
+  upload_destination: Hier hochgeladene Dateien werden unter {$path} gespeichert.
   # Shown for a cloud storage service whose `prefix` option depends on fields of the entry
   prefix_unresolved: Füllen Sie die Felder aus, von denen dieser Speicherort abhängt, um seine Dateien zu durchsuchen und hochzuladen.
 
@@ -2945,6 +2986,115 @@ config:
 
   # Console tip shown after config load
   schema_tip: Für eine bessere Entwicklungserfahrung können Sie Ihre Konfigurationsdatei gegen das JSON-Schema von Sveltia CMS prüfen. Einzelheiten unter {$link}.
+
+# ==============================================================================
+# Configuration Editor
+# ==============================================================================
+# Strings for editing the CMS configuration file in the CMS Configuration
+# section of the Administration page.
+
+config_editor:
+  # Reasons the configuration can’t be edited
+  blocked:
+    manual_config: Die Konfiguration kann hier nicht bearbeitet werden, da ein Teil davon mit der Methode `CMS.init()` übergeben wird.
+    multiple_files: Die Konfiguration kann hier nicht bearbeitet werden, da sie aus mehreren Dateien geladen wird.
+    private_config: Die Konfiguration kann hier nicht bearbeitet werden, da ein Teil davon in einer privaten Konfigurationsdatei steht.
+    no_file_access: Die Konfiguration kann mit diesem Backend nicht bearbeitet werden.
+    read_only: Die Konfiguration kann nicht bearbeitet werden, da für das Repository die Schreibberechtigung fehlt.
+  # Finding the configuration file in the repository
+  locating: Die Konfigurationsdatei wird im Repository gesucht…
+  # {$url} is the URL the configuration file is served at
+  not_found: Die unter {$url} ausgelieferte Konfigurationsdatei wurde im Repository nicht gefunden. Geben Sie ihren Pfad ein, um sie zu bearbeiten.
+  # {$path} is the path entered by the user
+  path_not_found: Unter {$path} gibt es keine Datei.
+  file_path: Dateipfad
+  open_file: Öffnen
+  # {$path} is the path of the configuration file in the repository, e.g. static/admin/config.yml
+  aliases: „{$path}“ verwendet YAML-Aliase, die beim Speichern hier nicht erhalten bleiben. Bearbeiten Sie die Datei stattdessen in einem Texteditor.
+  invalid: „{$path}“ kann nicht als Konfigurationsdatei eingelesen werden. Korrigieren Sie die Datei zuerst in einem Texteditor.
+  load_failed: „{$path}“ konnte nicht geöffnet werden. Bitte die Verbindung prüfen und erneut versuchen.
+  mismatch_git: „{$path}“ weicht von der Konfiguration ab, die von der Website ausgeliefert wird, etwa weil eine Änderung noch nicht bereitgestellt wurde. Was Sie hier ändern, wird auf Grundlage der Fassung im Repository gespeichert.
+  mismatch_local: „{$path}“ weicht von der Konfiguration ab, die von der Website ausgeliefert wird. Stellen Sie vor dem Bearbeiten sicher, dass es die richtige Datei ist.
+  editing_file: Die Datei „{$path}“ wird bearbeitet
+  # Tabs of the editor
+  global_settings: Globale Einstellungen
+  collections: Sammlungen
+  singletons: Einzeldateien
+  # Backend tab
+  backend: Backend
+  backend_warning: Diese Optionen legen fest, welches Repository das CMS verwendet und wie die Anmeldung erfolgt. Ein Fehler kann alle von der Anmeldung aussperren oder ihre Anmeldung auf eine andere Website umleiten. Ändern Sie sie daher nur, wenn Sie wissen, was sie bewirken. Bei einem Git-Backend wird eine Konfiguration mit geänderten Backend-Optionen erst verwendet, wenn die Website sie ausliefert, zusammen mit allen anderen Änderungen, die mit ihr gespeichert wurden.
+  edit_backend: Backend-Optionen bearbeiten
+  edit_backend_confirm: Eine Änderung der Backend-Optionen kann alle, auch Sie selbst, von der Anmeldung im CMS aussperren. Trotzdem bearbeiten?
+  # Kinds of items in the collection lists
+  entry_collection: Eintragssammlung
+  file_collection: Dateisammlung
+  singleton: Einzeldatei
+  divider: Trennlinie
+  # Label of a collection list item without a name
+  unnamed: Ohne Namen
+  add_item: Hinzufügen
+  # Choice that leaves an option out, so its default applies
+  default: Standard
+  one_per_line: Ein Wert pro Zeile
+  # Choice of an option that holds options of its own, like a collection’s `i18n`
+  custom: Benutzerdefiniert
+  # Choice of an option that takes any text, like a collection’s `slug` template
+  text: Text
+  # Choice of an option that takes a list of strings, like a collection’s `thumbnail`
+  list: Liste
+  no_options: Es gibt hier nichts zu bearbeiten.
+  no_schema: Die Optionen können nicht bearbeitet werden, da dieser Build des CMS das Konfigurationsschema nicht enthält.
+  # Tabs of a collection or singleton
+  settings: Einstellungen
+  fields: Felder
+  files: Dateien
+  add_file: Datei hinzufügen
+  # Field tree
+  add_field: Feld hinzufügen
+  add_subfield: Unterfeld hinzufügen
+  # A variable type of a List or Object field
+  add_type: Variablen Typ hinzufügen
+  field_type: Feldtyp
+  # {$type} is the field type, e.g. `string`
+  field_type_docs: Dokumentation zum Feldtyp „{$type}“
+  no_fields: Es gibt keine Felder.
+  # {$name} is the collection or singleton name
+  delete_confirm: „{$name}“ löschen? Die zugehörigen Inhaltsdateien bleiben im Repository erhalten.
+  delete_divider_confirm: Diese Trennlinie löschen?
+  # {$name} is the field or variable type label or name
+  delete_field_confirm: „{$name}“ löschen? Bereits eingegebene Werte bleiben in den Inhaltsdateien erhalten.
+  # {$name} is the file label or name
+  delete_file_confirm: „{$name}“ löschen? Die zugehörige Inhaltsdatei bleibt im Repository erhalten.
+  # Dialog to add a collection, a file of a file collection, or a singleton
+  add_dialog_title:
+    entry: Eintragssammlung hinzufügen
+    file: Dateisammlung hinzufügen
+    singleton: Einzeldatei hinzufügen
+    collection_file: Datei hinzufügen
+  name: Name
+  label: Bezeichnung
+  folder: Ordner
+  file: Datei
+  name_error:
+    empty: Geben Sie einen Namen ein.
+    invalid: Verwenden Sie nur Buchstaben, Ziffern, Bindestriche und Unterstriche.
+    invalid_field: Verwenden Sie keine Leerzeichen, Punkte, Sternchen, Doppelpunkte oder spitzen Klammern.
+    taken: Dieser Name wird bereits verwendet.
+  path_error: Geben Sie einen Pfad relativ zum Stammverzeichnis des Projekts ein.
+  # Saving
+  errors: Die Konfiguration kann nicht gespeichert werden, da sie Fehler enthält.
+  comments_warning: „{$path}“ enthält Kommentare, die beim Speichern verloren gehen. Trotzdem speichern?
+  saving: Die Konfiguration wird gespeichert…
+  conflict: Die Konfigurationsdatei wurde im Repository geändert, seit Sie sie geöffnet haben. Laden Sie das CMS neu, um die aktuelle Fassung zu bearbeiten.
+  save_failed: Die Konfiguration konnte nicht gespeichert werden.
+  discard_confirm: Die Änderungen an der Konfiguration verwerfen?
+  # Shown when the user comes back to the editor with changes not saved yet
+  restored: Ihre zuvor vorgenommenen, noch nicht gespeicherten Änderungen wurden wiederhergestellt.
+  # Infobars shown after saving to a Git repository
+  pending: Ihre Änderungen an der CMS-Konfiguration werden in diesem Browser verwendet, bis sie auf der Website bereitgestellt sind.
+  discarded: Die CMS-Konfiguration wurde an anderer Stelle geändert, bevor Ihre Änderungen bereitgestellt waren. Ihre Änderungen werden daher nicht mehr verwendet.
+  failed: Ihre Änderungen an der CMS-Konfiguration enthalten Fehler und werden daher nicht mehr verwendet. Korrigieren Sie die Konfigurationsdatei im Repository.
+  waiting: Ihre Änderungen an der CMS-Konfiguration betreffen die Backend-Optionen. Sie werden daher erst verwendet, wenn sie auf der Website bereitgestellt sind.
 
 # ==============================================================================
 # Local Workflow
