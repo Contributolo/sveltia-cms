@@ -13,14 +13,14 @@ import {
   collectors,
   rawCmsConfig,
 } from '$lib/services/config';
+import { checkConfig } from '$lib/services/config/check';
 import { DEV_SITE_URL } from '$lib/services/config/constants';
 import { getAllAssetFolders } from '$lib/services/config/folders/assets';
 import { getAllEntryFolders } from '$lib/services/config/folders/entries';
 import { fetchCmsConfig } from '$lib/services/config/loader';
-import { parseCmsConfig } from '$lib/services/config/parser';
 import { checkRootDirPaths } from '$lib/services/config/parser/root-dir';
-import { getConfigSchemas, validateConfigSchema } from '$lib/services/config/schema';
-import { normalizeConfigTemplates } from '$lib/services/config/templates';
+import { dropFailedPendingConfig, getPendingConfig } from '$lib/services/config/pending';
+import { getSingleConfigFileSource, resetConfigSource } from '$lib/services/config/source';
 import { allEntryFolders } from '$lib/services/contents';
 import { collectionCacheMap } from '$lib/services/contents/collection';
 import { fieldConfigCacheMap } from '$lib/services/contents/entry/fields';
@@ -105,50 +105,52 @@ export const getConfigErrors = (ex) => {
 };
 
 /**
- * Validate and parse a raw configuration, then make it the current one.
- * @param {Record<string, any>} rawConfig Raw configuration.
- * @param {object} [options] Options.
- * @param {boolean} [options.partial] Whether the configuration is the public part of one whose
- * rest is in a private configuration file, which is read once the user has signed in. Only the
- * options needed until then are checked.
- * @throws {Error} When the configuration has errors, which are collected in `collectors.errors`.
- * The current configuration is then unset.
+ * Create the exception thrown when a configuration has errors. The errors are collected in
+ * `collectors.errors`, which {@link getConfigErrors} shows instead of its message.
+ * @returns {Error} Exception.
  */
-export const applyRawConfig = async (rawConfig, { partial = false } = {}) => {
-  resetCollectors();
+const createConfigError = () => new Error('Errors found in configuration');
 
-  // Store the raw config so it can be used in the config viewer. It replaces the one applied
-  // before, if any, which may hold the options of a private configuration file
+/**
+ * Store a raw configuration so it can be used in the configuration viewer. It replaces the one
+ * applied before, if any, which may hold the options of a private configuration file.
+ * @param {Record<string, any>} rawConfig Raw configuration.
+ */
+const replaceRawConfig = (rawConfig) => {
   Object.keys(rawCmsConfig).forEach((key) => {
     delete (/** @type {Record<string, any>} */ (rawCmsConfig)[key]);
   });
   Object.assign(rawCmsConfig, rawConfig);
+};
 
-  // Write the template tags in their canonical form, e.g. `{{ slug }}` as `{{slug}}`, before
-  // anything reads them. The copy also keeps the user’s object as it is
-  const config = /** @type {InternalCmsConfig} */ (
-    normalizeConfigTemplates(structuredClone(/** @type {CmsConfig} */ (rawConfig)))
-  );
-
-  validateConfigSchema({ config, schemas: getConfigSchemas(), collectors, partial });
-  parseCmsConfig(config, collectors, { partial });
-
+/**
+ * Log the errors the parser has collected to the console, or the warnings if there are no errors.
+ * @returns {boolean} Whether there are errors.
+ */
+const logCollectedMessages = () => {
   if (collectors.errors.size) {
-    collectors.errors.forEach((warning) => {
+    collectors.errors.forEach((error) => {
       // eslint-disable-next-line no-console
-      console.error(warning);
+      console.error(error);
     });
 
-    throw new Error('Errors found in configuration');
+    return true;
   }
 
-  if (collectors.warnings.size) {
-    collectors.warnings.forEach((warning) => {
-      // eslint-disable-next-line no-console
-      console.warn(warning);
-    });
-  }
+  collectors.warnings.forEach((warning) => {
+    // eslint-disable-next-line no-console
+    console.warn(warning);
+  });
 
+  return false;
+};
+
+/**
+ * Fill in the options of a parsed configuration that the app derives from others, and bring the
+ * collection folders to their canonical form.
+ * @param {InternalCmsConfig} config Parsed configuration, which is modified in place.
+ */
+const normalizeConfig = (config) => {
   // Set the site URL for development or production. See also `/src/lib/components/app.svelte`
   config._siteURL =
     config.site_url?.trim() || (DEV ? DEV_SITE_URL : /* v8 ignore next */ window.location.origin);
@@ -166,6 +168,44 @@ export const applyRawConfig = async (rawConfig, { partial = false } = {}) => {
       collection.folder = folder === '/' ? '' : folder;
     }
   });
+};
+
+/**
+ * Clear the collections, fields and Relation field options resolved from a configuration applied
+ * before, e.g. the public part of one whose private configuration file has just been read, which
+ * mustn’t be used with a new one.
+ */
+const clearConfigCaches = () => {
+  collectionCacheMap.clear();
+  fieldConfigCacheMap.clear();
+  optionCacheMap.clear();
+};
+
+/**
+ * Validate and parse a raw configuration, then make it the current one.
+ * @param {Record<string, any>} rawConfig Raw configuration.
+ * @param {object} [options] Options.
+ * @param {boolean} [options.partial] Whether the configuration is the public part of one whose
+ * rest is in a private configuration file, which is read once the user has signed in. Only the
+ * options needed until then are checked.
+ * @throws {Error} When the configuration has errors, which are collected in `collectors.errors`.
+ * The current configuration is then unset if it was this one.
+ */
+export const applyRawConfig = async (rawConfig, { partial = false } = {}) => {
+  resetCollectors();
+  replaceRawConfig(rawConfig);
+
+  // The copy is what the app reads, with the template tags in their canonical form, e.g.
+  // `{{ slug }}` as `{{slug}}`. The user’s object is kept as it is
+  const config = /** @type {InternalCmsConfig} */ (
+    checkConfig(/** @type {CmsConfig} */ (rawConfig), collectors, { partial })
+  );
+
+  if (logCollectedMessages()) {
+    throw createConfigError();
+  }
+
+  normalizeConfig(config);
 
   // DateTime field values are parsed and formatted synchronously, so the locales they’re written
   // in have to be ready before the content is loaded. So does the library cleaning the accents of
@@ -175,13 +215,9 @@ export const applyRawConfig = async (rawConfig, { partial = false } = {}) => {
     config.slug?.clean_accents ? loadTransliterator() : undefined,
   ]);
 
+  // The configuration is set before the folders, which are resolved from it
   cmsConfig.current = config;
-  // The collections, fields and Relation field options resolved from a configuration applied
-  // before, e.g. the public part of one whose private configuration file has just been read,
-  // mustn’t be used with this one
-  collectionCacheMap.clear();
-  fieldConfigCacheMap.clear();
-  optionCacheMap.clear();
+  clearConfigCaches();
   updateFolders(config);
 
   // The paths can only be told once they’re resolved to folders, after the parser has run
@@ -195,7 +231,7 @@ export const applyRawConfig = async (rawConfig, { partial = false } = {}) => {
   if (collectors.errors.size) {
     cmsConfig.current = undefined;
 
-    throw new Error('Errors found in configuration');
+    throw createConfigError();
   }
 
   // JSON is serialized far faster than YAML, which takes tens of milliseconds for a configuration
@@ -215,6 +251,17 @@ export const applyRawConfig = async (rawConfig, { partial = false } = {}) => {
 };
 
 /**
+ * Apply the raw configuration loaded from the configuration file(s) and given with `CMS.init()`. If
+ * it points to a private configuration file, only the options needed to sign in are checked.
+ * @param {Record<string, any>} rawConfig Raw configuration.
+ * @returns {Promise<void>} Nothing, once it’s applied.
+ * @throws {Error} When the configuration has errors. See {@link applyRawConfig}.
+ */
+const applyPublicRawConfig = (rawConfig) =>
+  // An invalid path is reported by the parser, rather than as missing collections as well
+  applyRawConfig(rawConfig, { partial: typeof rawConfig?.backend?.private_config === 'string' });
+
+/**
  * Initialize the CMS configuration state by loading the YAML file and optionally merge the object
  * with one specified with `CMS.init()`. If the configuration points to a private configuration
  * file, only the options needed to sign in are checked: the file is read and merged once the user
@@ -226,6 +273,7 @@ export const initCmsConfig = async (manualConfig) => {
   cmsConfigErrors.current = [];
   publicRawConfig = undefined;
   resetCollectors();
+  resetConfigSource({ manual: !!manualConfig });
 
   try {
     // Not a config error but `getHash` below and some other features require a secure context
@@ -235,6 +283,10 @@ export const initCmsConfig = async (manualConfig) => {
 
     /** @type {any} */
     let rawConfig;
+    /** @type {Record<string, any> | undefined} */
+    let servedConfig;
+    /** @type {Record<string, any> | undefined} */
+    let pendingConfig;
 
     if (manualConfig) {
       if (!isObject(manualConfig)) {
@@ -247,14 +299,31 @@ export const initCmsConfig = async (manualConfig) => {
         rawConfig = merge(await fetchCmsConfig({ manualInit: true }), rawConfig);
       }
     } else {
-      rawConfig = await fetchCmsConfig();
+      servedConfig = await fetchCmsConfig();
+      // A change saved with the configuration editor is used until the site serves it
+      pendingConfig = await getPendingConfig(getSingleConfigFileSource(), servedConfig);
+      rawConfig = pendingConfig ?? servedConfig;
     }
 
     publicRawConfig = rawConfig;
-    // An invalid path is reported by the parser, rather than as missing collections as well
-    await applyRawConfig(rawConfig, {
-      partial: typeof rawConfig?.backend?.private_config === 'string',
-    });
+
+    try {
+      await applyPublicRawConfig(rawConfig);
+    } catch (ex) {
+      // Something else than an error in the configuration, e.g. a chunk that can’t be loaded
+      // offline, fails with the configuration the site serves as well
+      if (!pendingConfig || !collectors.errors.size) {
+        throw ex;
+      }
+
+      // The configuration editor’s checks have missed an error, which the user would be stuck with
+      // until the change is deployed; the configuration the site serves is used instead
+      // eslint-disable-next-line no-console
+      console.error('The saved configuration has errors:', [...collectors.errors], ex);
+      await dropFailedPendingConfig();
+      publicRawConfig = servedConfig;
+      await applyPublicRawConfig(/** @type {Record<string, any>} */ (servedConfig));
+    }
   } catch (/** @type {any} */ ex) {
     cmsConfigErrors.current = getConfigErrors(ex);
   }

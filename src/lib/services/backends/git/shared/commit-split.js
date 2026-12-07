@@ -1,3 +1,4 @@
+import { encodeBase64 } from '@sveltia/utils/file';
 import { sleep } from '@sveltia/utils/misc';
 
 import {
@@ -8,20 +9,87 @@ import {
 import { isUploadFailure } from '$lib/services/backends/git/shared/commit-errors';
 import { assertBranchNotMoved } from '$lib/services/backends/git/shared/commits';
 import { repositoryHead } from '$lib/services/backends/git/shared/head';
+import { getByteSize } from '$lib/services/utils/file';
+import { FILE_READ_CONCURRENCY, mapConcurrently } from '$lib/services/utils/scheduling';
 
 /**
  * @import { FileChange } from '$lib/types/private';
  */
 
 /**
- * A file addition in a commit, along with the change it comes from.
+ * A file addition in a commit, along with the change it comes from. The contents aren’t encoded
+ * until the commit that sends the file is made, see {@link encodeAdditions}, so a large changeset
+ * isn’t held in memory twice, as the files and as their encoded copies, all at once.
  * @typedef {object} FileAddition
  * @property {number} index Index of the addition in the changeset. The GitHub backend uses it to
  * alias the file in the query for its new SHA; the GitLab backend to find the change it comes from.
  * @property {string} path File path.
- * @property {string} contents File contents, Base64-encoded unless the backend sends text as is.
+ * @property {number} size Size of the encoded file contents, which the commits are planned with.
  * @property {FileChange['data']} data Original file data.
  */
+
+/**
+ * A file addition with its encoded contents, ready to be sent.
+ * @typedef {FileAddition & { contents: string }} EncodedFileAddition
+ */
+
+/**
+ * Options for encoding the file contents.
+ * @typedef {object} EncodingOptions
+ * @property {boolean} [encodeText] Whether a text file is Base64-encoded too. Default: `true`. The
+ * GitLab backend sends text as is.
+ */
+
+/**
+ * Get the size of the given file data once encoded for a commit request, without encoding it: the
+ * length of the Base64 string, or of the text itself if it’s sent as is.
+ * @param {FileChange['data']} data File data. `undefined` is taken as an empty file.
+ * @param {EncodingOptions} [options] Options.
+ * @returns {number} Size.
+ */
+export const getEncodedSize = (data = '', { encodeText = true } = {}) =>
+  typeof data === 'string' && !encodeText ? data.length : 4 * Math.ceil(getByteSize(data) / 3);
+
+/**
+ * Encode the given file data for a commit request.
+ * @param {FileChange['data']} data File data. `undefined` is taken as an empty file.
+ * @param {EncodingOptions} [options] Options.
+ * @returns {Promise<string>} Base64-encoded contents, or the text itself if it’s sent as is.
+ */
+export const encodeContents = async (data = '', { encodeText = true } = {}) =>
+  typeof data === 'string' && !encodeText ? data : encodeBase64(data);
+
+/**
+ * Create a file addition, sized but not encoded yet.
+ * @param {object} args Arguments.
+ * @param {number} args.index Index of the addition in the changeset.
+ * @param {string} args.path File path.
+ * @param {FileChange['data']} args.data File data.
+ * @param {EncodingOptions} [options] Options.
+ * @returns {FileAddition} Addition.
+ */
+export const createAddition = ({ index, path, data }, options) => ({
+  index,
+  path,
+  size: getEncodedSize(data, options),
+  data,
+});
+
+/**
+ * Encode the contents of the given additions, a few files at a time, for the commit about to send
+ * them. The encoded copies are returned rather than kept on the additions, so they can be released
+ * once the commit has been made.
+ * @param {FileAddition[]} additions File additions.
+ * @param {EncodingOptions} [options] Options.
+ * @returns {Promise<EncodedFileAddition[]>} Additions with their encoded contents, in the same
+ * order.
+ */
+export const encodeAdditions = (additions, options) =>
+  mapConcurrently(
+    additions,
+    async (addition) => ({ ...addition, contents: await encodeContents(addition.data, options) }),
+    { concurrency: FILE_READ_CONCURRENCY },
+  );
 
 /**
  * Sort file additions in the order they are committed. Assets come first and text files like
@@ -53,11 +121,11 @@ export const takeAdditions = (queue, maxSize) => {
   const group = [];
   let size = 0;
 
-  while (queue.length && (!group.length || size + queue[0].contents.length <= maxSize)) {
+  while (queue.length && (!group.length || size + queue[0].size <= maxSize)) {
     const addition = /** @type {FileAddition} */ (queue.shift());
 
     group.push(addition);
-    size += addition.contents.length;
+    size += addition.size;
   }
 
   return group;
@@ -68,8 +136,7 @@ export const takeAdditions = (queue, maxSize) => {
  * @param {FileAddition[]} additions File additions.
  * @returns {number} Total size of their encoded contents.
  */
-export const getPayloadSize = (additions) =>
-  additions.reduce((total, { contents }) => total + contents.length, 0);
+export const getPayloadSize = (additions) => additions.reduce((total, { size }) => total + size, 0);
 
 /**
  * Estimate how many commits are left to make for the given additions at the given commit size. The
@@ -256,7 +323,8 @@ export const runSplitCommits = async ({
  * branch points at, checking only the files being changed, like GitLab and Gitea/Forgejo do: the
  * commit each one goes on top of, the parent the caller tells a colleague’s commit from, and the
  * head found after a request has failed. The tracker supplies {@link runSplitCommits} with the
- * check of the branch after a failure, and with what to do when a commit fails for good.
+ * check of the branch after a failure, and with what to do when a commit fails for good. GitHub,
+ * whose commits only go on top of the given head, uses it too, with a parent that is always known.
  * @param {object} args Arguments.
  * @param {string | undefined} args.expectedHead Commit the loaded site data reflects, on the
  * configured branch. `undefined` on a workflow branch, which the Editorial Workflow service guards
@@ -274,7 +342,8 @@ export const runSplitCommits = async ({
  * previousHead: string | undefined,
  * parentSha: string | undefined,
  * startCommit: () => void,
- * keepFailedHead: (head: string | null | undefined) => void,
+ * sendCommit: <R>(send: () => Promise<R>,
+ * findLanded: (ex: any) => Promise<{ head?: string | null, commit?: R }>) => Promise<R>,
  * recordCommit: (args: { sha: string, parentSha?: string, commitCount: number }) => void,
  * isBranchUnmoved: () => Promise<boolean>,
  * onFailure: (ex: any, args: { commitCount: number }) => Promise<void>,
@@ -320,13 +389,32 @@ export const createCommitTracker = ({
       failedCommitHead = undefined;
     },
     /**
-     * Keep the head found after a commit request has failed, for the checks that follow, so it
-     * isn’t looked up again.
-     * @param {string | null | undefined} head Commit SHA, `null` if the branch is gone, or
-     * `undefined` if it wasn’t looked up.
+     * Send a commit request. A request can fail after the service has made the commit, e.g. when
+     * the response is lost on the way back, so the branch is then checked for the commit, which is
+     * taken as the result rather than as a colleague’s change. The head found is kept for the
+     * checks that follow, so it isn’t looked up again.
+     * @template R
+     * @param {() => Promise<R>} send Function to send the request.
+     * @param {(ex: any) => Promise<{ head?: string | null, commit?: R }>} findLanded Function to
+     * find the commit that has landed after the request has failed with the given error: the head
+     * of the branch, if looked up, and the commit, if it has landed.
+     * @returns {Promise<R>} Response, or the commit that has landed.
+     * @throws {Error} The error the request has failed with, if the commit hasn’t landed.
      */
-    keepFailedHead: (head) => {
-      failedCommitHead = head;
+    sendCommit: async (send, findLanded) => {
+      try {
+        return await send();
+      } catch (ex) {
+        const { head, commit } = await findLanded(ex);
+
+        failedCommitHead = head;
+
+        if (!commit) {
+          throw ex;
+        }
+
+        return commit;
+      }
     },
     /**
      * Record a commit that has been made.

@@ -1,7 +1,7 @@
 import { ADDITIONS_URL, MockAdditions } from '../fixtures/additions.js';
 import { MockS3 } from '../fixtures/cloud/s3.js';
 import { expect, GITHUB_CONFIG, test } from '../fixtures/test.js';
-import { getEditor, openFirstPost } from '../fixtures/ui.js';
+import { chooseFiles, getEditor, openFirstPost } from '../fixtures/ui.js';
 
 /**
  * @import { Page } from '@playwright/test';
@@ -183,6 +183,63 @@ test('signs in with a link sent by email, here and in the tab that asked', async
   await againPage.goto(link);
   await expect(againPage.getByRole('alert')).toContainText('This sign-in link doesn’t work here.');
   await expect(againPage.getByRole('button', { name: 'Show Account Menu' })).toHaveCount(0);
+});
+
+test('signs in with the code from a link sent by email, typed instead of opening it', async ({
+  cms,
+  page,
+}) => {
+  await additions.addUser({
+    username: 'editor',
+    password: 'unused password',
+    email: 'editor@example.com',
+  });
+  additions.emailSignIn = true;
+  await cms.open();
+
+  const { origin, pathname } = new URL(page.url());
+
+  additions.cmsPages = [`${origin}${pathname}`];
+  await page.getByRole('button', { name: 'Email Me a Sign-In Link' }).click();
+  await page.getByRole('textbox', { name: 'Username or email' }).fill('editor');
+  await page.getByRole('button', { name: 'Send Link' }).click();
+
+  // Read on another device, so the link isn’t opened here
+  const field = page.getByRole('textbox', { name: 'Code from the email' });
+  const [emailCode] = additions.sentEmailCodes;
+
+  await field.fill('0000-0000');
+  await page.getByRole('button', { name: 'Sign In', exact: true }).click();
+  await expect(page.getByRole('alert')).toContainText('The code is wrong.');
+
+  await field.fill(emailCode);
+  await page.getByRole('button', { name: 'Sign In', exact: true }).click();
+  await expect(page.getByRole('row', { name: /First Post/ })).toBeVisible();
+  // The link went with it
+  expect(additions.authCodes.size).toBe(0);
+});
+
+test('signs in on a page that only asks for the email address', async ({ cms, page }) => {
+  await additions.addUser({
+    username: 'editor',
+    password: 'unused password',
+    email: 'editor@example.com',
+  });
+  additions.emailSignIn = true;
+  additions.signInPage = 'email';
+  await cms.open();
+
+  const { origin, pathname } = new URL(page.url());
+
+  additions.cmsPages = [`${origin}${pathname}`];
+  await expect(page.getByRole('textbox', { name: 'Username' })).toHaveCount(0);
+  await page.getByRole('textbox', { name: 'Email' }).fill('editor@example.com');
+  await page.getByRole('button', { name: 'Sign In with a Link' }).click();
+  await page
+    .getByRole('textbox', { name: 'Code from the email' })
+    .fill(additions.sentEmailCodes[0]);
+  await page.getByRole('button', { name: 'Sign In', exact: true }).click();
+  await expect(page.getByRole('row', { name: /First Post/ })).toBeVisible();
 });
 
 test('links a GitHub account from the account menu', async ({ cms, page }) => {
@@ -932,12 +989,7 @@ test.describe('Administration', () => {
 
     await expect(panel.getByText(/private key was lost/)).toBeVisible();
 
-    const chooser = page.waitForEvent('filechooser');
-
-    await panel.getByRole('button', { name: 'Upload Private Key' }).click();
-    await (
-      await chooser
-    ).setFiles({
+    await chooseFiles(panel.getByRole('button', { name: 'Upload Private Key' }), {
       name: 'app.private-key.pem',
       mimeType: 'application/x-pem-file',
       buffer: Buffer.from('-----BEGIN RSA PRIVATE KEY-----\nkey\n-----END RSA PRIVATE KEY-----\n'),

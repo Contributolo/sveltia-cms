@@ -16,11 +16,11 @@ import {
 import { getProjectId, repository } from '$lib/services/backends/git/gitlab/repository';
 import { fetchAPI } from '$lib/services/backends/git/shared/api';
 import {
-  classifyForkBranch,
   createForkRequestWith,
   pruneForkBranches,
   toForkBranchEntry,
   updateForkStatusWith,
+  warnIfForkBranchListCapped,
 } from '$lib/services/backends/git/shared/fork';
 import { user } from '$lib/services/user/account.svelte';
 import { runConcurrently } from '$lib/services/utils/scheduling';
@@ -52,15 +52,7 @@ export const fetchForkBranchList = async () => {
     )
   );
 
-  // The list isn’t paginated, so going over the cap drops an arbitrary set of branches from the
-  // board. Rare enough to leave unpaged, too confusing to leave unsaid
-  if (branches.length === MAX_ITEMS.branches) {
-    // eslint-disable-next-line no-console
-    console.warn(
-      `Only the first ${MAX_ITEMS.branches} Editorial Workflow branches in the fork are listed. ` +
-        'Publish or discard some entries to see the rest.',
-    );
-  }
+  warnIfForkBranchListCapped(branches.length, MAX_ITEMS.branches);
 
   return branches;
 };
@@ -178,12 +170,14 @@ export const parseForkBranch = (branchInfo, mergeRequest) => {
     },
     /**
      * Work out the title. Without a merge request there’s no title to show, so the head commit’s
-     * message stands in. It’s the message the merge request would be opened with anyway.
+     * message stands in. It’s the message the merge request would be opened with anyway. The prefix
+     * that marks a draft is dropped, from the message as well, because it’s written back when the
+     * entry returns to the drafting stage — keeping it would open the merge request as a draft on
+     * the way out of that stage.
      * @param {ForkBranchRequest} [request] Merge request that counts, if any.
      * @returns {string} Title.
      */
-    getTitle: (request) =>
-      request ? draftTitle.strip(/** @type {string} */ (request.title)) : (message ?? ''),
+    getTitle: (request) => draftTitle.strip(request?.title ?? message ?? ''),
   });
 };
 
@@ -225,16 +219,14 @@ export const fetchForkPullRequests = async () => {
     (branchInfo) => {
       const mergeRequest = mergeRequests.get(branchInfo.name);
 
-      return classifyForkBranch(
-        {
-          branch: branchInfo.name,
-          headSHA: branchInfo.commit?.id,
-          merged: mergeRequest?.state === 'merged',
-          mergedHeadSHA: mergeRequest?.sha,
-        },
-        () => parseForkBranch(branchInfo, mergeRequest),
-      );
+      return {
+        branch: branchInfo.name,
+        headSHA: branchInfo.commit?.id,
+        merged: mergeRequest?.state === 'merged',
+        mergedHeadSHA: mergeRequest?.sha,
+      };
     },
+    (branchInfo) => parseForkBranch(branchInfo, mergeRequests.get(branchInfo.name)),
     deleteBranch,
   );
 

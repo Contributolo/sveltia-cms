@@ -30,7 +30,7 @@
   const details = createAssetDetailsState(() => asset, { withUsedEntries: true });
 
   // @todo Fetch file size and commit info on demand for GitLab
-  const { path, size, kind, commitAuthor, commitDate } = $derived(asset);
+  const { path, size, kind, commitAuthor, commitDate, lastModified } = $derived(asset);
   const { publicURL, repoBlobURL, dimensions, duration, createdDate, coordinates, usedEntries } =
     $derived(details.current);
   const canPreview = $derived(isMediaKind(kind) || isPDF(path));
@@ -55,6 +55,30 @@
     {dimensions}
     {duration}
   />
+  {#if commitAuthor}
+    <section>
+      <h4>{_('sort_keys.commit_author')}</h4>
+      <p>{getCommitAuthorName(commitAuthor)}</p>
+    </section>
+  {/if}
+  {#if commitDate}
+    <section>
+      <h4>{_('sort_keys.commit_date')}</h4>
+      <p>{formatDate(commitDate, appLocale.current)}</p>
+    </section>
+  {/if}
+  {#if lastModified}
+    <section>
+      <h4>{_('sort_keys.last_modified')}</h4>
+      <p>{formatDate(lastModified, appLocale.current)}</p>
+    </section>
+  {/if}
+  {#if createdDate}
+    <section>
+      <h4>{_('created_date')}</h4>
+      <p>{formatDate(createdDate, appLocale.current)}</p>
+    </section>
+  {/if}
   <section>
     <h4>{_('public_urls', { values: { count: 1 } })}</h4>
     <p>
@@ -76,30 +100,12 @@
     </p>
   </section>
   <UsedEntries entries={usedEntries} />
-  <MetadataSections {asset} />
-  {#if commitAuthor}
-    <section>
-      <h4>{_('sort_keys.commit_author')}</h4>
-      <p>{getCommitAuthorName(commitAuthor)}</p>
-    </section>
-  {/if}
-  {#if commitDate}
-    <section>
-      <h4>{_('sort_keys.commit_date')}</h4>
-      <p>{formatDate(commitDate, appLocale.current)}</p>
-    </section>
-  {/if}
-  {#if createdDate}
-    <section>
-      <h4>{_('created_date')}</h4>
-      <p>{formatDate(createdDate, appLocale.current)}</p>
-    </section>
-  {/if}
   {#if coordinates}
     <section>
       <h4>{_('location')}</h4>
       <LeafletMap {coordinates} />
     </section>
   {/if}
+  <MetadataSections {asset} />
   <EditMetadataButton {asset} />
 </InfoPanelLayout>

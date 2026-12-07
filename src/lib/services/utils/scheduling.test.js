@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
 
 import {
+  awaitLater,
   createConcurrencyLimiter,
   createLatestGuard,
+  forEachSequential,
   mapConcurrently,
   MAX_CONCURRENT_REQUESTS,
   runConcurrently,
@@ -93,6 +95,50 @@ describe('runInChunks()', () => {
     await runInChunks([], task);
 
     expect(task).not.toHaveBeenCalled();
+  });
+});
+
+describe('forEachSequential()', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  test('runs the tasks one after another and returns their results in order', async () => {
+    /** @type {string[]} */
+    const log = [];
+
+    const results = await forEachSequential(['a', 'b', 'c'], async (item, index) => {
+      log.push(`start ${item}`);
+      await Promise.resolve();
+      log.push(`end ${item}`);
+
+      return `${item}${index}`;
+    });
+
+    expect(results).toEqual(['a0', 'b1', 'c2']);
+    expect(log).toEqual(['start a', 'end a', 'start b', 'end b', 'start c', 'end c']);
+  });
+
+  test('waits between the tasks only, not before the first or after the last', async () => {
+    vi.useFakeTimers();
+
+    const task = vi.fn(async (/** @type {number} */ item) => item);
+    const promise = forEachSequential([1, 2, 3], task, { delay: 50 });
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(task).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(49);
+    expect(task).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(task).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(task).toHaveBeenCalledTimes(3);
+    await expect(promise).resolves.toEqual([1, 2, 3]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  test('returns an empty list for no items', async () => {
+    await expect(forEachSequential([], async () => 1, { delay: 50 })).resolves.toEqual([]);
   });
 });
 
@@ -327,5 +373,32 @@ describe('runConcurrently() and mapConcurrently()', () => {
 
   test('returns an empty list for an empty list', async () => {
     expect(await mapConcurrently([], async () => 1)).toEqual([]);
+  });
+});
+
+describe('awaitLater()', () => {
+  test('returns the same promise, which still resolves', async () => {
+    const promise = Promise.resolve(1);
+
+    expect(awaitLater(promise)).toBe(promise);
+    expect(await promise).toBe(1);
+  });
+
+  test('keeps a rejection from going unhandled until the promise is awaited', async () => {
+    const onUnhandled = vi.fn();
+
+    process.on('unhandledRejection', onUnhandled);
+
+    const promise = awaitLater(Promise.reject(new Error('later')));
+
+    // Let the rejection be reported if it were unhandled
+    await new Promise((resolve) => {
+      setTimeout(resolve, 0);
+    });
+
+    expect(onUnhandled).not.toHaveBeenCalled();
+    await expect(promise).rejects.toThrow('later');
+
+    process.off('unhandledRejection', onUnhandled);
   });
 });

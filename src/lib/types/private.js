@@ -434,6 +434,8 @@
  * @property {RepositoryInfo} [repository] Basic repository info. Git and local backends only.
  * @property {string} [statusDashboardURL] URL of status dashboard page of the service. Git backends
  * only.
+ * @property {boolean} [movesFilesWithoutData] Whether the backend moves a file by its path alone,
+ * keeping its blob, so a `move` change for an asset can come without the file’s bytes. GitLab only.
  * @property {() => Promise<BackendServiceStatus>} [checkStatus] Function to check the backend
  * service’s status. Git backends only.
  * @property {() => RepositoryInfo | undefined} init Function to initialize the backend.
@@ -925,8 +927,8 @@
 
 /**
  * Git commit type.
- * @typedef {'create' | 'update' | 'delete' | 'uploadMedia' | 'updateMedia' | 'deleteMedia'}
- * CommitType
+ * @typedef {'create' | 'update' | 'delete' | 'uploadMedia' | 'updateMedia' | 'deleteMedia'
+ * | 'updateConfig'} CommitType
  */
 
 /**
@@ -1890,6 +1892,8 @@
  * @property {string} path File path.
  * @property {string} sha Git object ID (SHA-1 hash) for the file.
  * @property {number} size File size in bytes.
+ * @property {Date} [lastModified] When the file was last modified on the disk. Local backend only,
+ * where Git’s commit date isn’t available; it can differ from that date, e.g. after a checkout.
  * @property {AssetKind} kind Basic file type.
  * @property {string} [text] Raw text for a plaintext file, like HTML or Markdown.
  * @property {AssetFolderInfo} folder Asset folder info.

@@ -61,6 +61,10 @@ import { createGeneration } from '$lib/services/utils/generation';
  * on.
  * @property {{ name: string, protection: 'protected' | 'bypassed' | 'unprotected' } | null}
  * default_branch Default branch and whether rulesets protect it from force pushes and deletion.
+ * @property {string[]} [missing_permissions] Permissions the app asks for that the installation
+ * hasn’t accepted, e.g. `checks` and `deployments` on an app created before deploy previews needed
+ * them. Missing from versions of the service that don’t check them.
+ * @property {string | null} [installation_url] Installation’s settings page on GitHub.
  */
 
 /**
@@ -87,10 +91,15 @@ import { createGeneration } from '$lib/services/utils/generation';
 /**
  * Whether Sveltia CMS Additions can send email.
  * @typedef {object} AdditionsEmailStatus
- * @property {boolean} available Whether the platform can send email, e.g. the Cloudflare binding is
- * configured.
+ * @property {boolean} available Whether something can send email: the platform, e.g. as the
+ * Cloudflare binding is configured, or an email provider with its API key.
  * @property {{ address: string, name: string } | null} sender Address emails come from, and its
  * display name, which may be empty, if an admin has set one.
+ * @property {string} [provider] What sends email: `platform`, or an email provider, e.g. `resend`.
+ * Missing in an older release of the service, which only sends through the platform.
+ * @property {string[]} [providers] What can be chosen to send email.
+ * @property {boolean} [platform_available] Whether the platform can send email.
+ * @property {boolean} [api_key_set] Whether the email provider’s API key is saved.
  */
 
 /**
@@ -103,6 +112,9 @@ import { createGeneration } from '$lib/services/utils/generation';
  * @property {Record<string, boolean>} signInMethods Sign-in methods besides the password, keyed by
  * provider ID, e.g. `{ github: true }`.
  * @property {SignUpRule[]} signUpRules Sign-up rules.
+ * @property {'default' | 'email' | undefined} signInPage Layout of the sign-in page: `default`, or
+ * `email` with only the email address to send a link to, or `undefined` for an older release of
+ * the service, which has no such setting.
  * @property {AdditionsEmailStatus | undefined} email Whether the service can send email, and from
  * whom, which signing in with a link sent by email needs, or `undefined` for an older release of
  * the service, which can’t.
@@ -141,6 +153,7 @@ const getInitialState = () => ({
   commitAuthor: 'user',
   signInMethods: getDefaultSignInMethods(),
   signUpRules: [],
+  signInPage: undefined,
   email: undefined,
   cmsPages: [],
   limitedRuleGroups: {},
@@ -192,6 +205,7 @@ export const loadSiteSettings = async () => {
     commitAuthor: settings.commit_author ?? 'user',
     signInMethods: settings.sign_in_methods ?? getDefaultSignInMethods(),
     signUpRules: settings.sign_up_rules ?? [],
+    signInPage: settings.sign_in_page,
     email: settings.email,
     cmsPages: settings.cms_pages ?? [],
     limitedRuleGroups: settings.limited_rule_groups ?? {},
@@ -200,23 +214,10 @@ export const loadSiteSettings = async () => {
 };
 
 /**
- * Load the users and the site settings, which the Users section needs to add and edit users.
- * @returns {Promise<void>}
- * @throws {Error} When the service refuses the request, e.g. because the user isn’t an admin.
- */
-export const loadUsers = async () => {
-  const isCurrent = generation.capture();
-  const [{ users }] = await Promise.all([fetchWithSession('/v1/users'), loadSiteSettings()]);
-
-  if (isCurrent()) {
-    additionsUsers.users = users;
-  }
-};
-
-/**
- * Load the users again after a change, whether it succeeded or not, so the page shows what the
+ * Load the users, and again after a change, whether it succeeded or not, so the page shows what the
  * service has, e.g. the previous role after a refused change.
  * @returns {Promise<void>}
+ * @throws {Error} When the service refuses the request, e.g. because the user isn’t an admin.
  */
 const refreshUsers = async () => {
   const isCurrent = generation.capture();
@@ -225,6 +226,15 @@ const refreshUsers = async () => {
   if (isCurrent()) {
     additionsUsers.users = users;
   }
+};
+
+/**
+ * Load the users and the site settings, which the Users section needs to add and edit users.
+ * @returns {Promise<void>}
+ * @throws {Error} When the service refuses the request, e.g. because the user isn’t an admin.
+ */
+export const loadUsers = async () => {
+  await Promise.all([refreshUsers(), loadSiteSettings()]);
 };
 
 /**
@@ -249,8 +259,8 @@ const changeUsers = async (change) => {
 };
 
 /**
- * Create a user, who signs in with a generated temporary password, or with the account on the Git
- * host the admin names.
+ * Create a user, who signs in with a generated temporary password, with the account on the Git
+ * host the admin names, or with a link sent to their email address.
  * @param {object} args Arguments.
  * @param {string} args.username Username.
  * @param {string} args.name Display name.
@@ -258,12 +268,14 @@ const changeUsers = async (change) => {
  * @param {'admin' | 'editor' | 'viewer'} args.role Role.
  * @param {string} [args.account] Username on the Git host, e.g. GitHub. The user then signs in
  * with that account instead of a password.
+ * @param {boolean} [args.emailOnly] Whether the user signs in with a link sent to their email
+ * address instead of a password, which needs signing in with such a link to be on.
  * @returns {Promise<string>} Temporary password, which the admin passes on to the user, or an empty
- * string for a user with an account on the Git host. It’s shown once and never stored.
+ * string for a user without one. It’s shown once and never stored.
  * @throws {Error} When the service refuses the request, e.g. because the username is taken.
  */
-export const createUser = async ({ username, name, email, role, account }) => {
-  const password = account ? '' : generatePassword();
+export const createUser = async ({ username, name, email, role, account, emailOnly = false }) => {
+  const password = account || (emailOnly && email) ? '' : generatePassword();
 
   await changeUsers(async () => {
     await fetchWithSession('/v1/users', {
@@ -273,9 +285,8 @@ export const createUser = async ({ username, name, email, role, account }) => {
         name,
         email: email || null,
         role,
-        ...(account
-          ? { [getAdditionsProvider()]: account }
-          : { prehash: await getPrehash(username, password) }),
+        ...(account ? { [getAdditionsProvider()]: account } : {}),
+        ...(password ? { prehash: await getPrehash(username, password) } : {}),
       },
     });
   });

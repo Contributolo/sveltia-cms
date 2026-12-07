@@ -13,7 +13,7 @@ import {
 } from '$lib/services/backends/git/shared/repository';
 import { cmsConfig } from '$lib/services/config';
 import { user } from '$lib/services/user/account.svelte';
-import { runConcurrently } from '$lib/services/utils/scheduling';
+import { awaitLater, runConcurrently } from '$lib/services/utils/scheduling';
 import { parseBranchName } from '$lib/services/workflow/branch';
 import {
   getForkBranchName,
@@ -302,10 +302,10 @@ export const runOpenAuthoringSetUp = async (setUp) => {
  * @param {() => Promise<A>} args.fetchAccess Function to read the signed-in user’s access to the
  * configured repository.
  * @param {() => Promise<unknown>} [args.fetchDefaultBranchName] Function to resolve the branch name
- * once the user turns out to be a contributor, before the fork is looked up, if the fork needs it.
- * It’s otherwise resolved later in the data load.
+ * once the user turns out to be a contributor, before an existing fork is prepared, if that needs
+ * it. It’s otherwise resolved later in the data load.
  * @param {() => Promise<RepositoryPath | undefined>} args.fetchFork Function to look up the user’s
- * existing fork.
+ * existing fork. It runs alongside `fetchDefaultBranchName`, so it mustn’t rely on the branch name.
  * @param {(fork: RepositoryPath) => Promise<void>} [args.prepareFork] Function to bring an existing
  * fork up to date, or check it’s usable, before it’s taken.
  * @param {(access: A) => boolean | Promise<boolean>} args.fetchForkingAllowed Function to tell
@@ -323,11 +323,15 @@ export const setUpForkFor = async (args) => {
     return;
   }
 
+  // The fork is looked up by the repository’s owner and name, not its branch, so it’s looked up
+  // while the branch name is resolved. A failure to resolve the branch is still reported first
+  const forkPromise = awaitLater(fetchFork());
+
   if (!repository.branch) {
     await args.fetchDefaultBranchName?.();
   }
 
-  const existingFork = await fetchFork();
+  const existingFork = await forkPromise;
 
   if (existingFork) {
     await prepareFork?.(existingFork);
@@ -590,48 +594,53 @@ export const toForkBranchEntry = ({
 };
 
 /**
- * Tell whether an Editorial Workflow branch in the contributor’s fork is left over from a merged
- * request, or holds an entry: see {@link pruneForkBranches}. A merged request whose recorded head
- * is the commit the branch still points at has nothing left on it.
- * @param {object} args Arguments.
- * @param {string} args.branch Full branch name.
- * @param {string} [args.headSHA] Commit the branch points at.
- * @param {boolean} [args.merged] Whether the request opened from the branch has been merged.
- * @param {string} [args.mergedHeadSHA] Commit the merged request was merged at.
- * @param {() => WorkflowPullRequest} parse Function to parse a branch that isn’t left over.
- * @returns {{ leftover: string } | { pending: WorkflowPullRequest }} Branch name if it’s left over,
- * the parsed branch otherwise.
+ * Report that the list of Editorial Workflow branches in the contributor’s fork has reached the
+ * service’s cap. The list isn’t paginated, so going over the cap drops an arbitrary set of branches
+ * from the board. Rare enough to leave unpaged, too confusing to leave unsaid.
+ * @param {number} count Number of branches listed.
+ * @param {number} cap Maximum number of branches the list returns.
  */
-export const classifyForkBranch = ({ branch, headSHA, merged, mergedHeadSHA }, parse) =>
-  merged && mergedHeadSHA === headSHA ? { leftover: branch } : { pending: parse() };
+export const warnIfForkBranchListCapped = (count, cap) => {
+  if (count === cap) {
+    // eslint-disable-next-line no-console
+    console.warn(
+      `Only the first ${cap} Editorial Workflow branches in the fork are listed. ` +
+        'Publish or discard some entries to see the rest.',
+    );
+  }
+};
 
 /**
  * Go through the Editorial Workflow branches in the contributor’s fork, deleting the ones left
- * over from a merged request and parsing the rest. A merged request whose head the branch still
- * points at has nothing left on it. Tidying it up keeps the fork from collecting a branch per
- * published entry, and saves comparing each one with the configured branch on every load just to
- * find out it holds nothing. A branch the contributor has committed to since the merge has a
- * different head, so it survives and shows up as a fresh draft.
+ * over from a merged request and parsing the rest. A merged request whose recorded head is the
+ * commit the branch still points at has nothing left on it. Tidying it up keeps the fork from
+ * collecting a branch per published entry, and saves comparing each one with the configured branch
+ * on every load just to find out it holds nothing. A branch the contributor has committed to since
+ * the merge has a different head, so it survives and shows up as a fresh draft.
  * @template T
  * @param {T[]} items Branches as read by the backend.
- * @param {(item: T, index: number) => { leftover: string } | { pending: WorkflowPullRequest }}
- * classify Function to tell a leftover branch, by its name, from one with an entry on it, parsed.
+ * @param {(item: T, index: number) => { branch: string, headSHA?: string, merged?: boolean,
+ * mergedHeadSHA?: string }} describe Function to get the full name of a branch, the commit it
+ * points at, whether the request opened from it has been merged, and the commit the merged request
+ * was merged at.
+ * @param {(item: T, index: number) => WorkflowPullRequest} parse Function to parse a branch that
+ * isn’t left over.
  * @param {(branch: string) => Promise<void>} deleteBranch Function to delete a branch.
  * @returns {Promise<WorkflowPullRequest[]>} Parsed branches that weren’t left over.
  */
-export const pruneForkBranches = async (items, classify, deleteBranch) => {
+export const pruneForkBranches = async (items, describe, parse, deleteBranch) => {
   /** @type {string[]} */
   const leftover = [];
   /** @type {WorkflowPullRequest[]} */
   const pending = [];
 
   items.forEach((item, index) => {
-    const result = classify(item, index);
+    const { branch, headSHA, merged, mergedHeadSHA } = describe(item, index);
 
-    if ('leftover' in result) {
-      leftover.push(result.leftover);
+    if (merged && mergedHeadSHA === headSHA) {
+      leftover.push(branch);
     } else {
-      pending.push(result.pending);
+      pending.push(parse(item, index));
     }
   });
 

@@ -4,7 +4,7 @@ import { decodeBase64, getPathInfo } from '@sveltia/utils/file';
 
 import { isAdditionsEnabled } from '$lib/services/app/additions';
 import { getApiSettings } from '$lib/services/backends/git/gitea/api';
-import { requestRawFile } from '$lib/services/backends/git/gitea/blobs';
+import { getRawFilePath, requestRawFile } from '$lib/services/backends/git/gitea/blobs';
 import {
   getBranchRepository,
   initOpenAuthoring,
@@ -30,7 +30,7 @@ import { toFileListItems } from '$lib/services/backends/git/shared/tree';
 import { getRootDir } from '$lib/services/backends/root-dir';
 import { dataLoadedProgress } from '$lib/services/contents';
 import { splitIntoSizedChunks } from '$lib/services/utils/array';
-import { mapConcurrently, runConcurrently } from '$lib/services/utils/scheduling';
+import { awaitLater, mapConcurrently, runConcurrently } from '$lib/services/utils/scheduling';
 import { encodePathSegments } from '$lib/services/utils/url';
 
 /**
@@ -117,6 +117,11 @@ export const { fetchDirSHA, resetDirLookups: _resetDirLookup } = createCachedDir
  * @see https://docs.gitea.com/api/next/#tag/repository/operation/GetTree
  */
 export const fetchFileList = async (lastHash) => {
+  // The limits the instance applies to a response are needed to fetch the contents once the list
+  // is ready, so they’re asked for in the meantime. A failure is ignored here, and the request is
+  // made again then
+  awaitLater(getApiSettings());
+
   const { branch } = repository;
   const commitRef = /** @type {string} */ (lastHash ?? branch);
   const rootDir = getRootDir();
@@ -306,10 +311,14 @@ export const fetchFileContents = async (fetchingFiles, lastHash) => {
       dataLoadedProgress.current = Math.ceil((fetchedCount / textFiles.length) * 100);
     };
 
-    // Use the new bulk API endpoint to fetch multiple files at once. The batches are independent,
-    // so several of them are requested in parallel rather than one after another; a large
-    // repository needs dozens of them, and each is a full round trip to the instance
-    await runConcurrently(batches, async (batch) => {
+    /** @type {Record<string, string>} */
+    const oversizedTexts = {};
+
+    /**
+     * Fetch a batch of files with the bulk API endpoint.
+     * @param {BaseFileListItem[]} batch Files.
+     */
+    const fetchBatch = async (batch) => {
       const result = /** @type {PartialContentsListItem[]} */ (
         await (isForgejo
           ? fetchAPI(`${requestPath}?shas=${batch.map(({ sha }) => sha).join(',')}`)
@@ -330,18 +339,36 @@ export const fetchFileContents = async (fetchingFiles, lastHash) => {
       });
 
       advanceProgress(batch.length);
-    });
+    };
+
+    /**
+     * Fetch a file the bulk endpoints won’t return from the raw endpoint, which has no size cap.
+     * It’s read at the same commit as the file list, on Forgejo too, as the endpoint goes by path.
+     * @param {BaseFileListItem} file File.
+     */
+    const fetchOversizedFile = async ({ path }) => {
+      oversizedTexts[path] = await requestRawFile({ owner, repo, path, ref: commitRef });
+      advanceProgress(1);
+    };
+
+    // Use the new bulk API endpoint to fetch multiple files at once. The batches, and the files
+    // read from the raw endpoint, are independent, so several of them are requested in parallel
+    // rather than one after another; a large repository needs dozens of them, and each is a full
+    // round trip to the instance
+    await runConcurrently(
+      [
+        ...batches.map((batch) => () => fetchBatch(batch)),
+        ...oversizedFiles.map((file) => () => fetchOversizedFile(file)),
+      ],
+      (task) => task(),
+    );
 
     const fileMap = await parseFileContents(fetchingFiles, results);
 
-    // Read whatever the bulk endpoints won’t return from the raw endpoint, which has no size cap
-    await runConcurrently(oversizedFiles, async ({ path }) => {
-      // The bulk endpoints weren’t asked for the file, so its metadata is filled in with the text
-      // Read at the same commit as the file list, on Forgejo too, as the endpoint goes by path
-      const text = await requestRawFile({ owner, repo, path, ref: commitRef });
-
+    // The bulk endpoints weren’t asked for an oversized file, so its metadata is filled in with the
+    // text
+    Object.entries(oversizedTexts).forEach(([path, text]) => {
       Object.assign(fileMap[path], { text, meta: {} });
-      advanceProgress(1);
     });
 
     return fileMap;
@@ -365,10 +392,8 @@ const checkAccess = async () => {
     return;
   }
 
-  const repositoryAccessPromise = checkRepositoryAccess();
-
   // The rejection is handled below, once the version has been checked
-  repositoryAccessPromise.catch(() => undefined);
+  const repositoryAccessPromise = awaitLater(checkRepositoryAccess());
 
   await checkInstanceVersion();
   await repositoryAccessPromise;
@@ -456,8 +481,7 @@ export const fetchFileText = async (path) =>
     fetchText: (ref) =>
       /** @type {Promise<string | undefined>} */ (
         fetchAPIOrUndefined(
-          `${getRepositoryPath(repository)}/raw/${encodePathSegments(path)}` +
-            `?ref=${encodeURIComponent(ref)}`,
+          getRawFilePath({ owner: repository.owner, repo: repository.repo, path, ref }),
           { responseType: 'text' },
         )
       ),

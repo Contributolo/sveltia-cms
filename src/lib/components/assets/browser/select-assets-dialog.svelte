@@ -28,8 +28,10 @@
     getInsertedResources,
     getLocationResources,
     getPickedFolderPublicPaths,
+    getRedirectedUploadFolder,
     getRetrievalLibraryName,
     getStockAssetProviderEntries,
+    getUploadTarget,
     isFolderOffered,
     sortServicesByName,
   } from '$lib/services/assets/browser/select-assets-dialog.svelte';
@@ -46,7 +48,10 @@
   import { getRelativePath, getSubfolders, getTakenNames } from '$lib/services/assets/subfolders';
   import { selectAssetsView, showContentOverlay } from '$lib/services/contents/editor';
   import { checkDuplicates } from '$lib/services/contents/fields/file/duplicates.svelte';
-  import { findSameUnsavedAsset } from '$lib/services/contents/fields/file/helpers';
+  import {
+    findSameUnsavedAsset,
+    getResolvedFolderPublicPath,
+  } from '$lib/services/contents/fields/file/helpers';
   import { createFolderAssetListing } from '$lib/services/contents/fields/file/listing.svelte';
   import { convertFileItemToAsset } from '$lib/services/contents/fields/file/process';
   import { getMediaLibraryOptions } from '$lib/services/integrations/media-libraries';
@@ -227,6 +232,9 @@
   const selectedFolder = $derived(
     selectedFolderKey === undefined ? undefined : assetLibraryFolderMap[selectedFolderKey].folder,
   );
+  const slugificationEnabled = $derived(
+    getDefaultMediaLibraryOptions({ fieldConfig }).config.slugify_filename,
+  );
   // Existing files are limited to the accepted types, while the files dropped or picked here are
   // only checked once inserted and processed, as a transformation can change their format
   const assetListing = createFolderAssetListing(
@@ -240,7 +248,7 @@
       locale,
       kind,
       accept,
-      slugificationEnabled: getDefaultMediaLibraryOptions({ fieldConfig }).config.slugify_filename,
+      slugificationEnabled,
       droppedAssets,
     }),
   );
@@ -266,11 +274,58 @@
    */
   const uploadDisabled = $derived(browsingCmsFolder || !!selectedFolder?.readonly);
   /**
+   * Folder a file uploaded here goes to instead of the directory being browsed: the field’s folder
+   * with template tags, like `{{media_folder}}/{{year}}/{{month}}`, while the root of Global Assets
+   * that lists its assets is browsed. Not when a folder is to be picked, as nothing is uploaded, or
+   * when nothing can be uploaded here.
+   */
+  const redirectedUploadFolder = $derived(
+    selectFolder || uploadDisabled
+      ? undefined
+      : getRedirectedUploadFolder({
+          assetLibraryFolderMap,
+          folderKey: selectedFolderKey,
+          subfolderPath,
+        }),
+  );
+  // The assets in that folder, which a file uploaded there could replace, as with a file dropped
+  // on the field. The draft’s files are only read while files can go there, as the dialog stays
+  // mounted while closed
+  const redirectedUploadListing = createFolderAssetListing(
+    /**
+     * Get the listing options.
+     * @returns {FolderAssetListingOptions} Options.
+     */
+    () => ({
+      draft: open && redirectedUploadFolder ? draft : undefined,
+      folder: redirectedUploadFolder,
+      locale,
+      kind,
+      accept,
+      slugificationEnabled,
+    }),
+  );
+  /** Public path of that folder, resolved for the entry, to tell the user where files go. */
+  const redirectedUploadPath = $derived(
+    redirectedUploadFolder && draft
+      ? getResolvedFolderPublicPath({ draft, folder: redirectedUploadFolder })
+      : '',
+  );
+  /**
    * Assets right in the browsed directory. Dropped files go there, even during a search, so only
    * these can be replaced by one.
    */
   const browsedDirAssets = $derived(
     listedAssets.filter(({ path }) => getDirName(path) === browsedPath),
+  );
+  /** Where a file uploaded here goes, and the listed assets it could replace. */
+  const uploadTarget = $derived(
+    getUploadTarget({
+      selectedFolder,
+      redirectedFolder: redirectedUploadFolder,
+      browsedDirAssets,
+      redirectedFolderAssets: redirectedUploadListing.listedAssets,
+    }),
   );
   /** Assets shown in the panel: those right in the browsed directory, or every asset listed. */
   const panelAssets = $derived(browsingSubfolders ? browsedDirAssets : listedAssets);
@@ -369,7 +424,8 @@
    */
   const processFile = async (file, replace) => {
     const sha = await getGitHash(file);
-    const folder = selectedFolder;
+    // The file is listed in the directory being browsed, but saved to the redirected folder if any
+    const { folder } = uploadTarget;
 
     const pendingAsset = findSameUnsavedAsset({
       sha,
@@ -408,7 +464,7 @@
       return;
     }
 
-    const replace = await checkDuplicates({ files, listedAssets: browsedDirAssets });
+    const replace = await checkDuplicates({ files, listedAssets: uploadTarget.clashCandidates });
 
     if (replace === undefined) {
       // User cancelled the dialog
@@ -506,6 +562,7 @@
     droppedAssets.forEach((asset) => revokeBlobURLIfNeeded(asset.blobURL));
     droppedAssets = [];
     assetListing.reset();
+    redirectedUploadListing.reset();
     selectedResources = [];
     // Files that couldn’t be uploaded mustn’t go up the next time the dialog is opened
     pendingFiles = [];
@@ -651,6 +708,11 @@
             values: { count: pickedFolderPublicPaths.length },
           })}
         {/if}
+      </div>
+    {/if}
+    {#if redirectedUploadPath}
+      <div role="status" class="upload-destination" dir="auto">
+        {_('assets_dialog.upload_destination', { values: { path: redirectedUploadPath } })}
       </div>
     {/if}
     {#if isEnabledMediaService}
@@ -857,11 +919,13 @@
   }
 
   .service-link,
-  .selected-folder {
+  .selected-folder,
+  .upload-destination {
     font-size: var(--sui-font-size-small);
   }
 
-  .selected-folder {
+  .selected-folder,
+  .upload-destination {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;

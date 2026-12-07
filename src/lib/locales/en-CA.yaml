@@ -265,10 +265,17 @@ additions:
     login: Username or email
     send: Send Link
     # {$login} is the username or email address the user entered
-    sent: If “{$login}” has an account with an email address, a link to sign in with has been sent to it. Open the link in this browser within 15 minutes.
+    sent: If “{$login}” has an account with an email address, a link to sign in with has been sent to it. Open the link in this browser, or enter the code from the email here, within 15 minutes.
+    # The 8-digit code the email carries along with the link, to type here when the email is read on another device
+    code: Code from the email
     send_again: Send Again
     back: Back to Sign In
-    other_browser: This sign-in link doesn’t work here. Open it in the browser you asked for it in, or ask for a new one.
+    # Shown on a sign-in page that only asks for the email address, to sign in with a password instead
+    use_password: Sign In with a Password
+    email: Email
+    email_description: Enter your email address, and a link to sign in with will be sent to it.
+    other_browser: This sign-in link doesn’t work here. Open it in the browser you asked for it in, or enter the code from the email there instead. You can also ask for a new link.
+    code_expired: This code no longer works, as it has expired, been used already or been entered wrong too many times. Ask for a new link.
   # The Account settings panel of a Sveltia CMS Additions user
   account:
     profile: Profile
@@ -396,6 +403,10 @@ additions:
       password: Password
       # {$service} is the Git host, e.g. GitHub, {$login} the username there
       provider: '{$service} ({$login})'
+      # Signing in with a link sent by email
+      email: Email link
+      # Shown for a user who has no way to sign in
+      none: None
     actions: Actions
     you: (you)
     never: Never
@@ -462,6 +473,8 @@ additions:
     account_username_description: With a {$service} username, the user signs in with that {$service} account instead of a password.
     # {$name} is the user’s name, {$service} the Git host, e.g. GitHub
     account_required: '{$name} can only sign in with {$service}, so their {$service} username can’t be removed. Reset their password first to give them a password to sign in with.'
+    email_only: Sign in with a link sent by email
+    email_only_description: The user enters their email address on the sign-in page and gets a link, without a temporary password. You can still give them one later with Reset Password.
     adopt: Adopt Account
     sign_in:
       # {$service} is the Git host, e.g. GitHub
@@ -479,9 +492,24 @@ additions:
       email_description: Users enter their username or email address, and get a link that signs them in within 15 minutes, in the same browser. It’s only sent to users with an email address, and not to those with a temporary password.
       email_unavailable: Sveltia CMS Additions can’t send email yet. On Cloudflare, onboard a domain to Email Service and add a `send_email` binding named `EMAIL` to the Worker.
       email_page_unsaved: Sign-in links only lead to a CMS page the sign-in settings were saved from, one per domain. Save them here to let links lead to this page.
+      email_only_page: Show only the email link on the sign-in page
+      email_only_page_description: For a site where everyone signs in by email. The sign-in page only asks for an email address, with a link to the password form below it for admins.
+      # Shown when signing in with a link sent by email is being turned off while {$count} users
+      # can only sign in with it
+      email_only_warning: |
+        .input {$count :integer}
+        .match $count
+          one {{ One user can only sign in with a link sent by email, and won’t be able to sign in once it’s turned off, until you reset their password. }}
+          *   {{ {$count} users can only sign in with a link sent by email, and won’t be able to sign in once it’s turned off, until you reset their passwords. }}
       email_sender: Sender address
       email_sender_description: Emails come from this address, which has to be on a domain set up to send email.
       email_sender_name: Sender name (optional)
+      # Label of the menu that chooses what sends email, e.g. Cloudflare Email Service or Resend
+      email_provider: Send email through
+      email_api_key: API key
+      email_api_key_description: A Resend API key with sending access, or a Postmark server token. It’s encrypted, and never shown again.
+      email_api_key_saved: An API key is saved. Enter a new one only to replace it.
+      email_unavailable_providers: Sveltia CMS Additions can’t send email through Cloudflare Email Service yet. Onboard a domain to Email Service and add a `send_email` binding named `EMAIL` to the Worker, or choose Resend or Postmark and enter its API key.
       send_test_email: Send Test Email
       # {$email} is the address of the admin the test email was sent to
       test_email_sent: A test email has been sent to {$email}.
@@ -528,6 +556,9 @@ additions:
       branch_bypassed: Rulesets protect the “{$branch}” branch, but the app can bypass them, so editors could still force push to it or delete it. Remove the app from the bypass lists of those rulesets.
       branch_unprotected: No ruleset protects the “{$branch}” branch from force pushes and deletion, so editors could rewrite its history or delete it. Add a ruleset in the repository settings that blocks both, without the app on its bypass list.
       repository_rules: Open Repository Rules
+      permissions_missing: The app can’t read the check runs and deployments that hosting services such as Cloudflare Pages and Vercel report deploy previews in, so the CMS can’t link to them. In the app settings on GitHub, give it read-only access to Checks and Deployments under Repository permissions, then accept the new permissions in the installation settings.
+      app_permissions: Open App Permissions
+      installation_settings: Open Installation Settings
       private_key: Private Key
       private_key_description: To replace the private key, generate a new one in the app settings on GitHub, then upload the .pem file that downloads. Delete the old key there afterwards.
       app_settings: Open App Settings
@@ -603,6 +634,8 @@ additions:
     current_origin_removed: The allowed domains must include the site you’re using now.
     forbidden: Only admins can do this.
     invalid_credentials: The username or password is wrong.
+    # {$detail} is the reason Sveltia CMS Additions gives, in English
+    invalid_credentials_input: 'The credentials couldn’t be saved: {$detail}'
     user_disabled: This account is disabled. Ask your admin for help.
     too_many_attempts: Too many attempts. Please try again later.
     wrong_password: The current password is wrong.
@@ -654,17 +687,22 @@ additions:
     origin_not_allowed: This site is not allowed to use Sveltia CMS Additions. Ask your admin to add it to the allowed domains.
     provider_mismatch: Sveltia CMS Additions is connected to a different Git host than this site uses. Ask your admin to check the configuration.
     invalid_grant: This sign-in link no longer works, as it has expired or been used already. Ask for a new one.
+    invalid_email_code: The code is wrong. Check the code in the email and try again.
     invalid_redirect_uri: This site can’t get sign-in links by email. Ask your admin to add its domain to the allowed domains without a wildcard.
     unknown_cms_page: Sign-in links can’t lead to this page yet. Ask your admin to save the sign-in settings once from this page.
     email_sign_in_unavailable: Signing in with a link sent by email needs a sender address, and Sveltia CMS Additions has to be able to send email.
     invalid_email_sender: The sender address is not valid, or the sender name is longer than 100 characters or has more than one line.
     email_unavailable: Email can’t be sent yet. Save a sender address first, and make sure Sveltia CMS Additions can send email.
     no_email: Your account has no email address to send the test email to.
-    email_sender_not_verified: The domain of the sender address isn’t set up to send email. On Cloudflare, onboard it to Email Service.
+    email_sender_not_verified: The domain of the sender address isn’t set up to send email. Onboard it to Cloudflare Email Service, or verify it with the email provider.
     email_recipient_not_allowed: Email can’t be sent to this address. On the Cloudflare Workers Free plan, only verified destination addresses get email.
     email_recipient_suppressed: Email isn’t sent to this address, as earlier emails to it bounced or were marked as spam.
     email_rate_limited: Too many emails have been sent. Please try again later.
     email_send_failed: The email couldn’t be sent. Please try again later.
+    email_api_key_rejected: The email provider doesn’t accept the API key. Make sure it’s right and can send email.
+    email_api_key_required: Enter the API key of the email provider.
+    invalid_email_api_key: The API key isn’t valid. Paste it again, without line breaks.
+    invalid_email_provider: This email provider isn’t supported.
     # A user whose password an admin has reset signs in another way, e.g. with GitHub
     temporary_password: Your password has been reset. Sign in with your username and the temporary password your admin gave you, then choose a new one.
     # {$url} is the URL of the service
@@ -965,7 +1003,7 @@ sort_keys:
   commit_author: Updated by
   # Sort by the last commit date
   commit_date: Updated on
-  # Sort by the date a file on a cloud storage service was last modified
+  # Sort by the date a file on a cloud storage service or the local disk was last modified
   last_modified: Modified on
   # Sort by file size
   size: Size
@@ -2353,6 +2391,9 @@ assets_dialog:
       one {{ {$count} folder selected }}
       *   {{ {$count} folders selected }}
   no_subfolders: This folder has no subfolders.
+  # Shown at the root of Global Assets when the files uploaded there go to the field’s folder with
+  # template tags, like `{{media_folder}}/{{year}}/{{month}}`. {$path} is its public path
+  upload_destination: Files uploaded here are saved to {$path}.
   # Shown for a cloud storage service whose `prefix` option depends on fields of the entry
   prefix_unresolved: Fill in the fields this location depends on to browse and upload its files.
 
@@ -2945,6 +2986,115 @@ config:
 
   # Console tip shown after config load
   schema_tip: For a better developer experience, you can validate your configuration file against the JSON schema of Sveltia CMS. See {$link} for details.
+
+# ==============================================================================
+# Configuration Editor
+# ==============================================================================
+# Strings for editing the CMS configuration file in the CMS Configuration
+# section of the Administration page.
+
+config_editor:
+  # Reasons the configuration can’t be edited
+  blocked:
+    manual_config: The configuration can’t be edited here, as part of it is given with the `CMS.init()` method.
+    multiple_files: The configuration can’t be edited here, as it’s loaded from more than one file.
+    private_config: The configuration can’t be edited here, as part of it is in a private configuration file.
+    no_file_access: The configuration can’t be edited with this backend.
+    read_only: You can’t edit the configuration, as you can’t make changes to the repository.
+  # Finding the configuration file in the repository
+  locating: Looking for the configuration file in the repository…
+  # {$url} is the URL the configuration file is served at
+  not_found: The configuration file served at {$url} couldn’t be found in the repository. Enter its path to edit it.
+  # {$path} is the path entered by the user
+  path_not_found: There is no file at {$path}.
+  file_path: File Path
+  open_file: Open
+  # {$path} is the path of the configuration file in the repository, e.g. static/admin/config.yml
+  aliases: “{$path}” uses YAML aliases, which can’t be kept when it’s saved here. Edit the file in a text editor instead.
+  invalid: “{$path}” can’t be read as a configuration file. Fix the file in a text editor first.
+  load_failed: “{$path}” couldn’t be opened. Check your connection and try again.
+  mismatch_git: “{$path}” is different from the configuration the site serves, maybe because a change hasn’t been deployed yet. The changes you make here are saved on top of the repository version.
+  mismatch_local: “{$path}” is different from the configuration the site serves. Make sure it’s the right file before you edit it.
+  editing_file: Editing “{$path}”
+  # Tabs of the editor
+  global_settings: Global Settings
+  collections: Collections
+  singletons: Singletons
+  # Backend tab
+  backend: Backend
+  backend_warning: These options tell the CMS which repository to use and how to sign in. A mistake can keep everyone from signing in, or send their sign-in to another site, so change them only if you know what they do. On a Git backend, a configuration with changed backend options is only used once the site serves it, along with every other change saved with it.
+  edit_backend: Edit Backend Options
+  edit_backend_confirm: Changing the backend options can keep everyone, including you, from signing in to the CMS. Edit them anyway?
+  # Kinds of items in the collection lists
+  entry_collection: Entry Collection
+  file_collection: File Collection
+  singleton: Singleton
+  divider: Divider
+  # Label of a collection list item without a name
+  unnamed: Unnamed
+  add_item: Add
+  # Choice that leaves an option out, so its default applies
+  default: Default
+  one_per_line: One value per line
+  # Choice of an option that holds options of its own, like a collection’s `i18n`
+  custom: Custom
+  # Choice of an option that takes any text, like a collection’s `slug` template
+  text: Text
+  # Choice of an option that takes a list of strings, like a collection’s `thumbnail`
+  list: List
+  no_options: There is nothing to edit here.
+  no_schema: The options can’t be edited, as this build of the CMS doesn’t include the configuration schema.
+  # Tabs of a collection or singleton
+  settings: Settings
+  fields: Fields
+  files: Files
+  add_file: Add File
+  # Field tree
+  add_field: Add Field
+  add_subfield: Add Subfield
+  # A variable type of a List or Object field
+  add_type: Add Variable Type
+  field_type: Field Type
+  # {$type} is the field type, e.g. `string`
+  field_type_docs: Documentation for the “{$type}” field type
+  no_fields: There are no fields.
+  # {$name} is the collection or singleton name
+  delete_confirm: Delete “{$name}”? Its content files are kept in the repository.
+  delete_divider_confirm: Delete this divider?
+  # {$name} is the field or variable type label or name
+  delete_field_confirm: Delete “{$name}”? Values entered in it are kept in the content files.
+  # {$name} is the file label or name
+  delete_file_confirm: Delete “{$name}”? Its content file is kept in the repository.
+  # Dialog to add a collection, a file of a file collection, or a singleton
+  add_dialog_title:
+    entry: Add Entry Collection
+    file: Add File Collection
+    singleton: Add Singleton
+    collection_file: Add File
+  name: Name
+  label: Label
+  folder: Folder
+  file: File
+  name_error:
+    empty: Enter a name.
+    invalid: Use only letters, numbers, hyphens and underscores.
+    invalid_field: Don’t use spaces, dots, asterisks, colons or angle brackets.
+    taken: This name is already used.
+  path_error: Enter a path relative to the project’s root folder.
+  # Saving
+  errors: The configuration can’t be saved, as it has errors.
+  comments_warning: “{$path}” has comments, which will be lost when it’s saved. Save anyway?
+  saving: Saving the configuration…
+  conflict: The configuration file has changed in the repository since you opened it. Reload the CMS to edit the latest version.
+  save_failed: The configuration couldn’t be saved.
+  discard_confirm: Discard the changes made to the configuration?
+  # Shown when the user comes back to the editor with changes not saved yet
+  restored: The changes you made earlier and haven’t saved yet have been restored.
+  # Infobars shown after saving to a Git repository
+  pending: The changes you made to the CMS configuration are used in this browser until they’re deployed to the site.
+  discarded: The CMS configuration was changed elsewhere before your changes were deployed, so your changes are no longer used.
+  failed: The changes you made to the CMS configuration have errors, so they’re no longer used. Fix the configuration file in the repository.
+  waiting: The changes you made to the CMS configuration include the backend options, so they’ll be used once they’re deployed to the site.
 
 # ==============================================================================
 # Local Workflow

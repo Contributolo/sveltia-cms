@@ -1,18 +1,22 @@
 import deepmerge from '@fastify/deepmerge';
 import { _ } from '@sveltia/i18n';
+import { getPathInfo } from '@sveltia/utils/file';
 import { isObject } from '@sveltia/utils/object';
 
 import { DOCS_BASE_URL } from '$lib/services/app';
 import {
   DEV_CONFIG_PATH,
   DEV_SITE_URL,
+  SCHEMA_COMMENT_PREFIXES,
   SCHEMA_URL,
   SUPPORTED_TYPES,
 } from '$lib/services/config/constants';
+import { addConfigFileSource } from '$lib/services/config/source';
 import { parseTOML, parseYAML } from '$lib/services/contents/file/parse';
 import { tomlLibrary } from '$lib/services/contents/file/toml';
 import { env } from '$lib/services/user/env.svelte';
 import { isSecureURL } from '$lib/services/utils/networking';
+import { awaitLater } from '$lib/services/utils/scheduling';
 import { makeLink } from '$lib/services/utils/string';
 
 /**
@@ -49,8 +53,20 @@ const requestFile = (url) => {
 };
 
 /**
+ * Load what parsing a configuration file of the given type takes: the TOML library, which is
+ * fetched separately. A file of another type needs nothing.
+ * @param {string} type MIME type: one of {@link SUPPORTED_TYPES}.
+ * @throws {Error} When the library can’t be loaded, e.g. offline.
+ */
+export const loadConfigParser = async (type) => {
+  if (type === 'application/toml') {
+    await tomlLibrary.load();
+  }
+};
+
+/**
  * Parse the text of a configuration file. A TOML file needs the TOML library loaded first, with
- * `tomlLibrary.load()`.
+ * {@link loadConfigParser}.
  * @param {string} text File content.
  * @param {string} type MIME type: one of {@link SUPPORTED_TYPES}.
  * @returns {object} Configuration.
@@ -82,6 +98,34 @@ export const parseConfigText = (text, type) => {
 };
 
 /**
+ * Get the type of a configuration file the CMS has read: the one its link gives, or else YAML, as
+ * which the CMS reads a file linked without a type, unless the file is JSON, which is also YAML: a
+ * `.json` file whose text is JSON. The configuration editor has to write such a file back as JSON,
+ * and the schema tip has to point to the `$schema` property.
+ * @param {URL} url File URL.
+ * @param {string | undefined} linkType MIME type its link gives.
+ * @param {string} text File content.
+ * @returns {string} MIME type.
+ */
+export const getConfigFileType = (url, linkType, text) => {
+  if (linkType) {
+    return linkType;
+  }
+
+  if (getPathInfo(url.pathname).extension?.toLowerCase() === 'json') {
+    try {
+      JSON.parse(text);
+
+      return 'application/json';
+    } catch {
+      // Written in YAML after all
+    }
+  }
+
+  return 'application/yaml';
+};
+
+/**
  * Fetch a single configuration file.
  * @param {object} link Link attributes.
  * @param {string} link.href File path.
@@ -94,11 +138,14 @@ export const parseConfigText = (text, type) => {
  * @throws {Error} When fetching or parsing has failed.
  */
 export const fetchFile = async (
-  { href, type = 'application/yaml' },
+  { href, type: linkType },
   { manualInit = false, showSchemaTip } = {},
 ) => {
+  const type = linkType ?? 'application/yaml';
   /** @type {Response} */
   let response;
+  /** @type {URL} */
+  let url;
 
   if (!SUPPORTED_TYPES.includes(type)) {
     throw new Error(_('config.error.parse_failed'), {
@@ -111,9 +158,14 @@ export const fetchFile = async (
     : 'config.error.fetch_failed';
 
   const errorMessage = makeLink(_(fetchErrorKey), LOAD_CONFIG_DOC_URL);
+  // The TOML parser is fetched separately. Start loading it along with the file rather than after,
+  // so it doesn’t take another round trip; a failure is reported below, once the file has been
+  // retrieved
+  const parserLoading = awaitLater(loadConfigParser(type));
 
   try {
-    const url = new URL(href, window.location.href);
+    url = new URL(href, window.location.href);
+
     const prefetched = prefetchedResponses.get(url.href);
 
     // A response requested ahead of time is used once, so a later reload of the config is fresh
@@ -131,14 +183,11 @@ export const fetchFile = async (
     });
   }
 
-  // The TOML parser is fetched separately, which counts as retrieving the file rather than parsing
-  // it if it fails
-  if (type === 'application/toml') {
-    try {
-      await tomlLibrary.load();
-    } catch (ex) {
-      throw new Error(errorMessage, { cause: ex });
-    }
+  // A failure to load the TOML parser counts as retrieving the file rather than parsing it
+  try {
+    await parserLoading;
+  } catch (ex) {
+    throw new Error(errorMessage, { cause: ex });
   }
 
   /** @type {string} */
@@ -151,15 +200,20 @@ export const fetchFile = async (
   }
 
   const result = parseConfigText(text, type);
+  const fileType = getConfigFileType(url, linkType, text);
+
+  // Remembered for the configuration editor, which writes the file back
+  addConfigFileSource({ url: url.href, type: fileType, text });
+
+  const commentPrefix =
+    fileType === 'application/toml'
+      ? SCHEMA_COMMENT_PREFIXES['application/toml']
+      : SCHEMA_COMMENT_PREFIXES['application/yaml'];
 
   const schemaMissing =
-    type === 'application/json'
+    fileType === 'application/json'
       ? /** @type {Record<string, any>} */ (result).$schema !== SCHEMA_URL
-      : !text.includes(
-          type === 'application/toml'
-            ? `#:schema ${SCHEMA_URL}`
-            : `# yaml-language-server: $schema=${SCHEMA_URL}`,
-        );
+      : !text.includes(`${commentPrefix}${SCHEMA_URL}`);
 
   if (showSchemaTip && schemaMissing) {
     // eslint-disable-next-line no-console
@@ -246,8 +300,8 @@ export const getConfigLinks = () => {
  * Start requesting the config files, so the response is on its way while the app is being mounted
  * rather than requested afterwards. This is called as soon as the CMS is initialized. The links
  * are resolved again when the config is actually loaded, and a response is only reused if it was
- * requested for the same URL, so a `<link>` that appears later is still honoured. Any failure is
- * reported then as well.
+ * requested for the same URL, so a `<link>` that appears later is still honoured. The parser a
+ * TOML file needs is loaded ahead of time as well. Any failure is reported then.
  */
 export const prefetchCmsConfig = () => {
   const links = getConfigLinks();
@@ -256,16 +310,18 @@ export const prefetchCmsConfig = () => {
     return;
   }
 
-  links.forEach(({ href }) => {
+  links.forEach(({ href, type }) => {
+    if (type) {
+      // Start loading the TOML parser as well, if needed. Any failure is reported by `fetchFile()`
+      awaitLater(loadConfigParser(type));
+    }
+
     try {
       const url = new URL(href, window.location.href);
 
       if (!prefetchedResponses.has(url.href)) {
-        const promise = requestFile(url);
-
         // Reported by `fetchFile()` when the response is consumed
-        promise.catch(() => {});
-        prefetchedResponses.set(url.href, promise);
+        prefetchedResponses.set(url.href, awaitLater(requestFile(url)));
       }
     } catch {
       // An invalid URL is reported by `fetchFile()` as well

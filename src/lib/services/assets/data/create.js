@@ -3,6 +3,7 @@ import { assetUpdatesToast, refreshFocusedAssets } from '$lib/services/assets/da
 import { formatFileName } from '$lib/services/assets/file-name';
 import { getAssetKind } from '$lib/services/assets/kinds';
 import { getAssetMetadataFile } from '$lib/services/assets/metadata';
+import { createMetadataDeleteChange } from '$lib/services/assets/metadata-changes';
 import { assertOutsideCmsFolders } from '$lib/services/assets/reserved';
 import { getUploadDirPath } from '$lib/services/assets/subfolders';
 import { isPublishingCommit } from '$lib/services/backends/git/shared/integration';
@@ -26,9 +27,10 @@ import { createPath, foldFileName } from '$lib/services/utils/file';
  * file that overwrites an existing asset — because the user picked that asset to be replaced, or
  * because they chose to overwrite a same-named file — takes over the asset’s name and path.
  * @param {UploadingAssets} uploadingAssets Assets to be uploaded.
- * @returns {{ action: CommitAction, name: string, path: string, file: File }[]} An array of objects
- * representing the files to be uploaded, each containing the action type, name, path, and file
- * object.
+ * @returns {{
+ * action: CommitAction, name: string, path: string, previousSha?: string, file: File
+ * }[]} An array of objects representing the files to be uploaded, each containing the action type,
+ * name, path, the blob SHA of the replaced asset if any, and file object.
  */
 export const createFileList = (uploadingAssets) => {
   const { files, originalAssets, replaceDuplicates = false } = uploadingAssets;
@@ -87,6 +89,8 @@ export const createFileList = (uploadingAssets) => {
       action: /** @type {CommitAction} */ (replacedAsset ? 'update' : 'create'),
       name: fileName,
       path: replacedAsset?.path ?? createPath([dirPath, fileName]),
+      // The SHA of the replaced asset spares a backend looking it up, e.g. Gitea, which needs it
+      previousSha: replacedAsset?.sha,
       file,
     };
   });
@@ -130,15 +134,7 @@ export const prepareAssetChanges = (uploadingAssets) => {
     ? fileList.flatMap(({ action, path }) => {
         const file = action === 'update' ? getAssetMetadataFile(path) : undefined;
 
-        return file
-          ? [
-              /** @type {FileChange} */ ({
-                action: 'delete',
-                path: file.path,
-                previousSha: file.sha,
-              }),
-            ]
-          : [];
+        return file ? [createMetadataDeleteChange(file)] : [];
       })
     : [];
 
@@ -148,7 +144,12 @@ export const prepareAssetChanges = (uploadingAssets) => {
         /** @type {Asset} */ ({ name, path, size: file.size, kind: getAssetKind(name), folder }),
     ),
     changes: [
-      ...fileList.map(({ action, path, file }) => ({ action, path, data: file })),
+      ...fileList.map(({ action, path, previousSha, file }) => ({
+        action,
+        path,
+        previousSha,
+        data: file,
+      })),
       ...metadataChanges,
     ],
   };

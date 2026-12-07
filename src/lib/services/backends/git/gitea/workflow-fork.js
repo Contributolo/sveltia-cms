@@ -16,7 +16,6 @@ import { repository } from '$lib/services/backends/git/gitea/repository';
 import { fetchAPI } from '$lib/services/backends/git/shared/api';
 import {
   adoptForkPullRequest,
-  classifyForkBranch,
   createForkRequestWith,
   pruneForkBranches,
   toForkBranchEntry,
@@ -29,7 +28,7 @@ import {
 } from '$lib/services/backends/git/shared/repository';
 import { applyForkPullRequestStatus } from '$lib/services/backends/git/shared/workflow';
 import { user } from '$lib/services/user/account.svelte';
-import { runConcurrently } from '$lib/services/utils/scheduling';
+import { awaitLater, runConcurrently } from '$lib/services/utils/scheduling';
 import { encodePathSegments } from '$lib/services/utils/url';
 import { getBranchListPrefix } from '$lib/services/workflow/branch';
 import { forkedRepository } from '$lib/services/workflow/open-authoring';
@@ -206,13 +205,16 @@ export const fetchForkBranchFileList = async (pullRequest) => {
  * @returns {Promise<WorkflowPullRequest[]>} Branches, with their pull requests and changed files.
  */
 export const fetchForkPullRequests = async () => {
+  // The pull requests are listed at the same time as the branches, rather than after them. They go
+  // unused, and a failure to list them is ignored, if there turns out to be no workflow branch
+  const pullRequestsPromise = awaitLater(fetchForkPullRequestMap());
   const nodes = await fetchForkBranchList();
 
   if (!nodes.length) {
     return [];
   }
 
-  const pullRequests = await fetchForkPullRequestMap();
+  const pullRequests = await pullRequestsPromise;
   /** @type {Map<number, string | undefined>} */
   const mergedHeads = new Map();
 
@@ -232,16 +234,14 @@ export const fetchForkPullRequests = async () => {
     (node) => {
       const pullRequest = pullRequests.get(node.name);
 
-      return classifyForkBranch(
-        {
-          branch: node.name,
-          headSHA: node.commit?.id,
-          merged: !!pullRequest?.merged,
-          mergedHeadSHA: pullRequest && mergedHeads.get(pullRequest.number),
-        },
-        () => parseForkBranch(node, pullRequest),
-      );
+      return {
+        branch: node.name,
+        headSHA: node.commit?.id,
+        merged: !!pullRequest?.merged,
+        mergedHeadSHA: pullRequest && mergedHeads.get(pullRequest.number),
+      };
     },
+    (node) => parseForkBranch(node, pullRequests.get(node.name)),
     deleteBranch,
   );
 

@@ -12,16 +12,14 @@ import { flushSync, mount, tick, unmount } from 'svelte';
 
 import EditorComponent from '$lib/components/contents/details/fields/rich-text/editor-component.svelte';
 import InlinePatternComponent from '$lib/components/contents/details/fields/rich-text/inline-pattern-component.svelte';
+import { createPastedElementImporter } from '$lib/services/contents/fields/rich-text/components/dom-import';
+import { getPropsFromElement } from '$lib/services/contents/fields/rich-text/components/props';
 import {
   getSelectorTagNames,
   isInlineComponentDef,
   normalizeProps,
   supportsHTML,
 } from '$lib/services/contents/fields/rich-text/components/utils';
-import {
-  getComponentFieldList,
-  getNoAsset,
-} from '$lib/services/contents/fields/rich-text/previews/components';
 
 /**
  * @import {
@@ -34,62 +32,15 @@ import {
  * NodeKey,
  * SerializedLexicalNode,
  * } from 'lexical';
- * @import { ReactElement } from 'react';
  * @import { ResolvedEditorComponentDefinition } from '$lib/types/private';
  */
 
-const TAG_NAME_REGEX = /^<(?<tagName>[a-z]+)/i;
 /**
  * Mounted components, keyed by their element, so a node can hand the latest data to its component
  * in `updateDOM()`, which only receives the element.
  * @type {WeakMap<HTMLElement, { setValues: (values: Record<string, any>) => void }>}
  */
 const mountedComponents = new WeakMap();
-
-/**
- * Get the name of the HTML tag that a component renders, so that the equivalent tag in a pasted
- * HTML document can be converted back to the component.
- * @param {string | HTMLElement | ReactElement | undefined} preview Return value of the component’s
- * `toPreview()` method, if any.
- * @param {string | undefined} block Return value of the component’s `toBlock()` method, if it
- * could be called.
- * @returns {string | undefined} Tag name, e.g. `img`, or `undefined` if it cannot be determined,
- * including when the preview is a React element.
- */
-const getTagName = (preview, block) => {
-  // An element preview, e.g. an element with a Svelte or Vue component mounted on it. Duck typing
-  // is used here because the DOM globals are unavailable outside a browser context
-  if (preview && typeof preview === 'object' && 'localName' in preview) {
-    return /** @type {HTMLElement} */ (preview).localName;
-  }
-
-  if (typeof preview === 'string') {
-    return (
-      preview.trim().match(TAG_NAME_REGEX)?.groups?.tagName ??
-      (typeof block === 'string' ? block.trim().match(TAG_NAME_REGEX)?.groups?.tagName : undefined)
-    );
-  }
-
-  return undefined;
-};
-
-/**
- * Call a method of a component with empty field values, to learn the HTML tag it renders. A method
- * that needs the values can throw, e.g. by reading a property of `undefined`. The tag is then left
- * unknown, rather than the error breaking the editor, which creates the node class of every
- * registered component, whether an entry uses it or not.
- * @param {((props: Record<string, any>, ...args: any[]) => any) | undefined} method `toPreview()`
- * or `toBlock()`.
- * @param {any[]} [args] Other arguments, e.g. the asset getter and field list for `toPreview()`.
- * @returns {any} Return value, or `undefined` if the method is missing or has thrown.
- */
-const callWithEmptyProps = (method, args = []) => {
-  try {
-    return method?.({}, ...args);
-  } catch {
-    return undefined;
-  }
-};
 
 /**
  * Dynamically create a custom {@link DecoratorNode} class.
@@ -109,7 +60,6 @@ export const createCustomNodeClass = (componentDef) => {
     toBlock,
     toPreview,
     htmlSelector,
-    fromBlockHTML,
     toBlockHTML,
     inlinePattern,
   } = componentDef;
@@ -118,7 +68,7 @@ export const createCustomNodeClass = (componentDef) => {
   const htmlSupported = supportsHTML(componentDef);
   // A pattern-based inline component has no fields to fill in from a pasted element, so it’s never
   // imported from one
-  const guessTagName = !htmlSupported && !inlinePattern;
+  const guessElement = !htmlSupported && !inlinePattern;
 
   // The selector has been validated when the component was registered
   const htmlTagNames = htmlSupported
@@ -126,29 +76,12 @@ export const createCustomNodeClass = (componentDef) => {
     : [];
 
   // Without the HTML syntax, guess the element from the preview to convert a pasted element
-  const preview = guessTagName
-    ? callWithEmptyProps(toPreview, [getNoAsset, getComponentFieldList(componentDef)])
+  const pastedElementImporter = guessElement
+    ? createPastedElementImporter(componentDef)
     : undefined;
 
-  const block = guessTagName ? callWithEmptyProps(toBlock) : undefined;
-  const tagName = guessTagName ? getTagName(preview, block) : undefined;
-
   /**
-   * Get the field values of the component from the given element, using the `htmlSelector` and
-   * `fromBlockHTML` options.
-   * @param {HTMLElement} element Element.
-   * @returns {Record<string, any> | undefined} Values, or `undefined` if the element is not an
-   * instance of the component.
-   */
-  const getPropsFromElement = (element) =>
-    element.matches(/** @type {string} */ (htmlSelector))
-      ? /** @type {(element: HTMLElement) => Record<string, any> | undefined} */ (fromBlockHTML)(
-          element,
-        )
-      : undefined;
-
-  /**
-   * Genetic custom node.
+   * Generic custom node.
    * @augments {DecoratorNode<null>}
    * @see https://lexical.dev/docs/concepts/nodes#extending-decoratornode
    * @see https://github.com/facebook/lexical/blob/main/packages/lexical-playground/src/nodes/ImageNode.tsx
@@ -516,7 +449,7 @@ export const createCustomNodeClass = (componentDef) => {
            * instance of the component.
            */
           conversionMap[name] = (element) => {
-            const props = getPropsFromElement(element);
+            const props = getPropsFromElement(componentDef, element);
 
             if (!props) {
               return null;
@@ -542,29 +475,36 @@ export const createCustomNodeClass = (componentDef) => {
         return conversionMap;
       }
 
-      if (tagName) {
+      if (pastedElementImporter) {
+        const { tagName, getProps } = pastedElementImporter;
+
         /**
          * Conversion map item.
-         * @returns {DOMConversion} Conversion.
+         * @param {HTMLElement} element Element.
+         * @returns {DOMConversion | null} Conversion, or `null` if the element is not an
+         * instance of the component.
          */
-        conversionMap[tagName] = () => ({
-          /**
-           * Conversion.
-           * @param {HTMLElement} element Element.
-           * @returns {DOMConversionOutput} Output.
-           */
-          conversion: (element) => ({
-            node: new CustomNode(
-              Object.fromEntries(
-                fields.map(({ name }) => [
-                  name,
-                  /** @type {Record<string, any>} */ (element)[name] ?? '',
-                ]),
-              ),
-            ),
-          }),
-          priority: 3,
-        });
+        conversionMap[tagName] = (element) => {
+          const props = getProps(element);
+
+          if (!props) {
+            return null;
+          }
+
+          return {
+            /**
+             * Conversion.
+             * @returns {DOMConversionOutput} Output.
+             */
+            conversion: () => ({
+              node: new CustomNode(props),
+              // The content of the element is part of the component
+              // eslint-disable-next-line jsdoc/require-jsdoc
+              after: () => [],
+            }),
+            priority: 3,
+          };
+        };
       }
 
       return conversionMap;

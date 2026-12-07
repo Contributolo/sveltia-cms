@@ -53,6 +53,7 @@ const CONNECTION_ERROR_CODES = [
  */
 const EMAIL_ERROR_CODES = [
   'invalid_grant',
+  'invalid_email_code',
   'invalid_redirect_uri',
   'unknown_cms_page',
   'email_sign_in_unavailable',
@@ -64,6 +65,10 @@ const EMAIL_ERROR_CODES = [
   'email_recipient_suppressed',
   'email_rate_limited',
   'email_send_failed',
+  'email_api_key_rejected',
+  'email_api_key_required',
+  'invalid_email_api_key',
+  'invalid_email_provider',
 ];
 
 /**
@@ -96,6 +101,7 @@ const LOCALIZED_ERROR_CODES = [
   'current_origin_removed',
   'forbidden',
   'invalid_credentials',
+  'invalid_credentials_input',
   'user_disabled',
   'too_many_attempts',
   'wrong_password',
@@ -128,9 +134,11 @@ const LOCALIZED_ERROR_CODES = [
 /**
  * Get the localized message for an error returned by the API.
  * @param {string | undefined} _code Error code.
+ * @param {string} [detail] Message the API gave, shown with the error of invalid credentials,
+ * which can be about any of the values an admin saves.
  * @returns {string} Message.
  */
-export const getErrorMessage = (_code) => {
+export const getErrorMessage = (_code, detail = '') => {
   const code = _code && (ERROR_CODE_ALIASES[_code] ?? _code);
 
   if (!code || !LOCALIZED_ERROR_CODES.includes(code)) {
@@ -139,6 +147,13 @@ export const getErrorMessage = (_code) => {
 
   if (PROVIDER_ERROR_CODES.includes(code)) {
     return _(`additions.error.${code}`, { values: { provider: getAdditionsProviderLabel() } });
+  }
+
+  if (code === 'invalid_credentials_input') {
+    // The service writes code in backticks, as in Markdown, which the message shows as text
+    return detail
+      ? _(`additions.error.${code}`, { values: { detail: detail.replaceAll('`', '') } })
+      : _('additions.error.unexpected');
   }
 
   return _(`additions.error.${code}`);
@@ -203,10 +218,19 @@ export const fetchAdditions = async (path, { method = 'GET', body, token } = {})
   }
 
   if (!response.ok) {
-    const code = data?.error?.code;
+    /** @type {string | undefined} */
+    let code = data?.error?.code;
+    /** @type {string | undefined} */
+    const detail = typeof data?.error?.message === 'string' ? data.error.message : undefined;
 
-    throw new Error(data?.error?.message ?? `Request failed with ${response.status}`, {
-      cause: { status: response.status, code, message: getErrorMessage(code) },
+    // Sveltia CMS Additions 1.3 and earlier refuse malformed credentials with the code of a failed
+    // sign-in, which is a 401
+    if (code === 'invalid_credentials' && response.status === 400) {
+      code = 'invalid_credentials_input';
+    }
+
+    throw new Error(detail ?? `Request failed with ${response.status}`, {
+      cause: { status: response.status, code, message: getErrorMessage(code, detail) },
     });
   }
 

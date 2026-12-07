@@ -205,6 +205,7 @@ describe('save', () => {
 
     beforeEach(async () => {
       mockCacheDB = {
+        get: vi.fn(),
         delete: vi.fn(),
         set: vi.fn(),
       };
@@ -282,6 +283,50 @@ describe('save', () => {
         size: 1024,
         text: undefined,
         meta: { commitAuthor: author, commitDate: date },
+      });
+    });
+
+    test('should keep the size of an asset moved without its data', async () => {
+      const date = new Date();
+
+      mockCacheDB.get.mockImplementation(async (/** @type {string} */ path) =>
+        path === 'images/old.jpg' ? { sha: 'asset-sha', size: 2048, meta: {} } : undefined,
+      );
+
+      await updateCache({
+        changes: [
+          {
+            action: 'move',
+            path: 'images/new.jpg',
+            previousPath: 'images/old.jpg',
+            previousSha: 'asset-sha',
+          },
+          // Nothing is known about this one, so it’s left for the next load to fetch
+          {
+            action: 'move',
+            path: 'images/b.jpg',
+            previousPath: 'images/a.jpg',
+            previousSha: 'a-sha',
+          },
+        ],
+        commit: {
+          sha: 'commit-sha',
+          files: {
+            'images/new.jpg': { sha: 'asset-sha' },
+            'images/b.jpg': { sha: 'a-sha' },
+          },
+          author: undefined,
+          date,
+        },
+      });
+
+      expect(mockCacheDB.delete).toHaveBeenCalledWith('images/old.jpg');
+      expect(mockCacheDB.delete).toHaveBeenCalledWith('images/a.jpg');
+      expect(mockCacheDB.set).toHaveBeenCalledExactlyOnceWith('images/new.jpg', {
+        sha: 'asset-sha',
+        size: 2048,
+        text: undefined,
+        meta: { commitAuthor: undefined, commitDate: date },
       });
     });
 
@@ -1214,6 +1259,43 @@ describe('save', () => {
       // The helper gives the asset the URL of a wrapper that can’t run script, and remembers the
       // file itself, so reading the asset gives the file rather than the wrapper
       expect(cacheAssetBlob).toHaveBeenCalledExactlyOnceWith(result.savedAssets[0], file);
+    });
+
+    test('should give a saved local file its modification date', async () => {
+      const file = new File(['data'], 'photo.jpg', { lastModified: 1700000000000 });
+
+      mockCommitChanges.mockResolvedValue({
+        sha: 'commit456',
+        files: { 'images/photo.jpg': { sha: 'file123', file } },
+      });
+
+      const result = await saveChanges({
+        changes: [{ action: 'create', path: 'images/photo.jpg', data: file }],
+        // @ts-ignore - Minimal test object
+        savingAssets: [{ path: 'images/photo.jpg', name: 'photo.jpg' }],
+        options: { commitType: 'create' },
+      });
+
+      expect(result.savedAssets[0].lastModified).toEqual(new Date(1700000000000));
+    });
+
+    test('should not give a saved asset a modification date without a local file', async () => {
+      mockCommitChanges.mockResolvedValue({
+        sha: 'commit456',
+        date: new Date('2023-01-01T12:00:00Z'),
+        files: { 'images/photo.jpg': { sha: 'file123' } },
+      });
+
+      const result = await saveChanges({
+        changes: [
+          { action: 'create', path: 'images/photo.jpg', data: new File([''], 'photo.jpg') },
+        ],
+        // @ts-ignore - Minimal test object
+        savingAssets: [{ path: 'images/photo.jpg', name: 'photo.jpg' }],
+        options: { commitType: 'create' },
+      });
+
+      expect(result.savedAssets[0]).not.toHaveProperty('lastModified');
     });
 
     test('should complete the save when the saved asset can’t be cached', async () => {

@@ -53,6 +53,34 @@ export const runInChunks = async (items, task, { budget = 50 } = {}) => {
 };
 
 /**
+ * Run the given task for each item, one after another, optionally waiting a bit between them. Use
+ * this for requests that a service would throttle if they were sent all at once, like uploads.
+ * @template T, R
+ * @param {T[]} items Items to process.
+ * @param {(item: T, index: number) => Promise<R>} task Task to be performed for each item.
+ * @param {object} [options] Options.
+ * @param {number} [options.delay] How long to wait between two tasks, in milliseconds. There is no
+ * wait before the first task or after the last one.
+ * @returns {Promise<R[]>} Results, in the same order as the given items.
+ */
+export const forEachSequential = async (items, task, { delay = 0 } = {}) => {
+  /** @type {R[]} */
+  const results = [];
+
+  for (let index = 0; index < items.length; index += 1) {
+    if (index > 0 && delay > 0) {
+      // eslint-disable-next-line no-await-in-loop
+      await sleep(delay);
+    }
+
+    // eslint-disable-next-line no-await-in-loop
+    results.push(await task(items[index], index));
+  }
+
+  return results;
+};
+
+/**
  * Create a guard telling whether an async call is still the latest one. A slow call made earlier,
  * e.g. a lookup for an asset focused before, can finish after a later one, and its result must not
  * replace the later one’s. Call `next()` at the start of each call, and check the function it
@@ -171,6 +199,28 @@ export const createConcurrencyLimiter = (concurrency, { lastInFirstOut = false }
  * @see https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#about-secondary-rate-limits
  */
 export const MAX_CONCURRENT_REQUESTS = 10;
+
+/**
+ * Number of files read at the same time, e.g. to encode, hash or copy them, whether they’re local
+ * or downloaded from the backend first, like an asset being moved. Reading thousands of files at
+ * once makes Chrome fail with `NotReadableError`, their contents would all be held in memory
+ * together, and each download is a request to the backend.
+ */
+export const FILE_READ_CONCURRENCY = 4;
+
+/**
+ * Let the given promise run alongside other work before it’s awaited: a rejection isn’t reported as
+ * unhandled in the meantime, but the promise still rejects wherever it’s awaited, e.g. once an
+ * earlier step has finished, or through a cache that shares it.
+ * @template T
+ * @param {Promise<T>} promise Promise.
+ * @returns {Promise<T>} The same promise.
+ */
+export const awaitLater = (promise) => {
+  promise.catch(() => {});
+
+  return promise;
+};
 
 /**
  * Run the given task for each item, keeping at most a certain number of them in flight, so a long
