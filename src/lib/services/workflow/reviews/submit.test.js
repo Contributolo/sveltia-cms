@@ -24,11 +24,7 @@ import {
   submitRequestReview,
 } from '$lib/services/workflow/reviews/submit';
 import { getWorkflowService } from '$lib/services/workflow/service';
-import {
-  approveEntry,
-  reviewPullRequest,
-  updateWorkflowStatus,
-} from '$lib/services/workflow/status';
+import { approveEntry, recordApproval, updateWorkflowStatus } from '$lib/services/workflow/status';
 
 vi.mock('@sveltia/i18n', () => ({ _: vi.fn((key) => key) }));
 vi.mock('$lib/services/config/readonly', () => ({ isReadonly: vi.fn() }));
@@ -52,7 +48,8 @@ vi.mock('$lib/services/workflow/change-sets', () => ({ verifyChangeSet: vi.fn() 
 vi.mock('$lib/services/workflow/open-authoring', () => ({ openAuthoring: { current: false } }));
 vi.mock('$lib/services/workflow/pull-request-author', () => ({ isPullRequestAuthor: vi.fn() }));
 vi.mock('$lib/services/workflow/reviews/load', () => ({ loadReviewActivity: vi.fn() }));
-vi.mock('$lib/services/workflow/reviews/permissions', () => ({
+vi.mock('$lib/services/workflow/reviews/permissions', async (importOriginal) => ({
+  ...(await importOriginal()),
   getReviewPermissions: vi.fn(),
   getReviewSubject: vi.fn(),
 }));
@@ -70,6 +67,7 @@ const { service } = vi.hoisted(() => ({
     fetchReviewerCandidates: vi.fn(),
     setReviewerRequest: vi.fn(),
     fetchMergeState: vi.fn(),
+    fetchBranchHead: vi.fn(),
   },
 }));
 
@@ -78,7 +76,7 @@ vi.mock('$lib/services/workflow/service', () => ({
 }));
 vi.mock('$lib/services/workflow/status', () => ({
   approveEntry: vi.fn(),
-  reviewPullRequest: vi.fn(),
+  recordApproval: vi.fn(),
   updateWorkflowStatus: vi.fn(),
 }));
 
@@ -139,6 +137,7 @@ describe('workflow/reviews/submit', () => {
     vi.mocked(updateWorkflowStatus).mockResolvedValue(/** @type {any} */ (entry));
     service.submitReview.mockResolvedValue(undefined);
     service.fetchMergeState.mockResolvedValue({ headSHA: 'abc' });
+    service.fetchBranchHead.mockResolvedValue('abc');
   });
 
   describe('submitEntryReview()', () => {
@@ -156,7 +155,14 @@ describe('workflow/reviews/submit', () => {
       await submitEntryReview({ ...base, verdict: 'changes_requested' });
 
       expect(submitted().verdict).toBe('changes_requested');
-      expect(updateWorkflowStatus).toHaveBeenCalledWith(entry, 'draft', { reviewedHeadSHA: 'abc' });
+      expect(updateWorkflowStatus).toHaveBeenCalledWith(entry, 'draft', {
+        reviewedHeadSHA: 'abc',
+        skipReviewReload: true,
+      });
+      // The head of the branch is all that’s read, and the conversation once
+      expect(service.fetchBranchHead).toHaveBeenCalledExactlyOnceWith('cms/posts/hello');
+      expect(service.fetchMergeState).not.toHaveBeenCalled();
+      expect(loadReviewActivity).toHaveBeenCalledExactlyOnceWith(pullRequest, { force: true });
     });
 
     test('leaves a draft where it is, and posts as a comment through the bot', async () => {
@@ -191,13 +197,14 @@ describe('workflow/reviews/submit', () => {
       expect(updateWorkflowStatus).toHaveBeenCalledWith(entry, 'pending_publish', {
         reviewedHeadSHA: 'abc',
         reviewBody: expect.stringContaining('Good'),
+        skipReviewReload: true,
       });
       expect(service.submitReview).not.toHaveBeenCalled();
       expect(approveEntry).not.toHaveBeenCalled();
     });
 
     test('posts no feedback on a pull request that has moved on at the host', async () => {
-      service.fetchMergeState.mockResolvedValue({ headSHA: 'new' });
+      service.fetchBranchHead.mockResolvedValue('new');
 
       await expect(submitEntryReview({ ...base, verdict: 'commented' })).rejects.toThrow(
         'publish_refused',
@@ -207,6 +214,40 @@ describe('workflow/reviews/submit', () => {
       );
       expect(service.submitReview).not.toHaveBeenCalled();
       expect(updateWorkflowStatus).not.toHaveBeenCalled();
+    });
+
+    test('takes a branch that’s gone for one that has changed', async () => {
+      // With neither head known, the two mustn’t be taken for the same
+      vi.mocked(getUnpublishedEntryByBranch).mockReturnValue(
+        /** @type {any} */ ({
+          workflow: { pullRequest: { ...pullRequest, headSHA: undefined }, status: 'draft' },
+        }),
+      );
+      service.fetchBranchHead.mockResolvedValue(undefined);
+
+      await expect(
+        submitEntryReview({ entry, reviewedHeadSHA: undefined, verdict: 'commented' }),
+      ).rejects.toThrow('publish_refused');
+      expect(service.submitReview).not.toHaveBeenCalled();
+    });
+
+    test('reads the pull request of a contributor’s fork for its head', async () => {
+      const forked = { ...pullRequest, fork: { owner: 'jane', repo: 'site' } };
+
+      const forkedEntry = /** @type {any} */ ({
+        workflow: { pullRequest: forked, status: 'draft' },
+      });
+
+      vi.mocked(getUnpublishedEntryByBranch).mockReturnValue(forkedEntry);
+      await submitEntryReview({ ...base, entry: forkedEntry, verdict: 'commented' });
+
+      expect(service.fetchMergeState).toHaveBeenCalledExactlyOnceWith(forked);
+      expect(service.fetchBranchHead).not.toHaveBeenCalled();
+
+      service.fetchMergeState.mockResolvedValue({ headSHA: undefined });
+      await expect(
+        submitEntryReview({ ...base, entry: forkedEntry, verdict: 'commented' }),
+      ).rejects.toThrow('publish_refused');
     });
 
     test('reports an approval refused by the move, posting nothing', async () => {
@@ -230,6 +271,7 @@ describe('workflow/reviews/submit', () => {
       expect(approveEntry).toHaveBeenCalledWith(entry, {
         reviewedHeadSHA: 'abc',
         reviewBody: expect.any(String),
+        skipReviewReload: true,
       });
       expect(updateWorkflowStatus).not.toHaveBeenCalled();
     });
@@ -310,7 +352,7 @@ describe('workflow/reviews/submit', () => {
       expect(move).not.toHaveBeenCalled();
 
       await submit(set, 'changes_requested');
-      expect(move).toHaveBeenCalledWith('draft');
+      expect(move).toHaveBeenCalledWith('draft', { skipReviewReload: true });
 
       setStage('draft');
       move.mockClear();
@@ -319,7 +361,7 @@ describe('workflow/reviews/submit', () => {
     });
 
     test('posts no feedback on a request that has moved on at the host', async () => {
-      service.fetchMergeState.mockResolvedValue({ headSHA: 'new' });
+      service.fetchBranchHead.mockResolvedValue('new');
 
       await expect(submit(set, 'commented')).rejects.toThrow('publish_refused');
       await expect(submit(asset, 'changes_requested')).rejects.toThrow('publish_refused');
@@ -342,9 +384,10 @@ describe('workflow/reviews/submit', () => {
       expect(move).toHaveBeenCalledTimes(2);
       expect(move).toHaveBeenCalledWith('pending_publish', {
         reviewBody: expect.stringContaining('Good'),
+        skipReviewReload: true,
       });
       expect(service.submitReview).not.toHaveBeenCalled();
-      expect(reviewPullRequest).not.toHaveBeenCalled();
+      expect(recordApproval).not.toHaveBeenCalled();
     });
 
     test.each([
@@ -355,15 +398,14 @@ describe('workflow/reviews/submit', () => {
       await submit(request, 'approved');
 
       expect(move).not.toHaveBeenCalled();
-      expect(reviewPullRequest).toHaveBeenCalledWith(
-        request,
-        true,
-        expect.any(Function),
-        expect.any(String),
-      );
+      expect(recordApproval).toHaveBeenCalledWith(request, {
+        verify: expect.any(Function),
+        body: expect.any(String),
+        skipReviewReload: true,
+      });
 
       const verify = /** @type {() => Promise<void>} */ (
-        vi.mocked(reviewPullRequest).mock.calls[0][2]
+        vi.mocked(recordApproval).mock.calls[0][1]?.verify
       );
 
       service.fetchMergeState.mockResolvedValue('state');

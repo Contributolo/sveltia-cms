@@ -24,6 +24,7 @@ import { getFieldLabel } from '$lib/services/contents/i18n/options';
  * CascadeTarget,
  * Entry,
  * FileChange,
+ * FileState,
  * FlattenedEntryContent,
  * InternalCollection,
  * InternalCollectionFile,
@@ -81,6 +82,11 @@ export const compactList = ({ content, listKeyPath, isStale }) => {
  * @param {FlattenedEntryContent} args.content Updated content.
  * @param {Map<FieldKeyPath, Field>} args.fields Fields to check, keyed by key path — the field
  * itself rather than an item within it, which is what the validator looks at.
+ * @param {string} [args.componentName] ID of the editor component the fields belong to, whose own
+ * values `content` then holds, as `draft.fields` holds its fields.
+ * @param {(fieldConfig: any, keyPath: FieldKeyPath) => { fieldLabel: string, keyPath: string }}
+ * [args.describe] Function naming a field of an editor component in a blocker.
+ * @param {string} [args.message] Message to report each field with instead of validating it.
  * @returns {CascadeDeleteBlocker[]} Blockers, one per invalid or read-only field.
  */
 export const getFieldBlockers = ({
@@ -91,13 +97,19 @@ export const getFieldBlockers = ({
   locale,
   content,
   fields,
+  componentName,
+  describe,
+  message,
 }) => {
   // Only the `readonly` option counts, as explained in `isEntryReadonly()`
   const readonly = isConfigReadonly({ collection, collectionFile }) || isEntryReadonly(entry);
 
   // The `condition` option of a field can refer to one that is only stored in the default locale
   const currentValues = Object.fromEntries(
-    Object.entries(entry.locales).map(([code, localizedEntry]) => [code, localizedEntry.content]),
+    Object.entries(entry.locales).map(([code, localizedEntry]) => [
+      code,
+      componentName ? content : localizedEntry.content,
+    ]),
   );
 
   return [...fields].flatMap(([keyPath, fieldConfig]) => {
@@ -106,6 +118,8 @@ export const getFieldBlockers = ({
 
     if (readonly) {
       messages = [_('readonly_reference')];
+    } else if (message) {
+      messages = [message];
     } else {
       const validity = validateAnyField({
         draft: { ...draft, currentValues },
@@ -113,6 +127,7 @@ export const getFieldBlockers = ({
         keyPath,
         value: content[keyPath],
         valueMap: content,
+        componentName,
         // A fresh map, so the field is validated rather than skipped as already validated
         validities: { [locale]: {} },
       });
@@ -129,7 +144,12 @@ export const getFieldBlockers = ({
     const collectionName = collection.name;
     // A companion file’s own label tells which file of the entry holds the field
     const companionLabel = /** @type {InternalEntryCollection} */ (collection)._companion?.label;
-    const fieldLabel = getFieldLabel({ config: fieldConfig });
+
+    // A field of an editor component is named along with the component holding it
+    const { fieldLabel, keyPath: blockerKeyPath } = describe?.(fieldConfig, keyPath) ?? {
+      fieldLabel: getFieldLabel({ config: fieldConfig }),
+      keyPath,
+    };
 
     return [
       /** @type {CascadeDeleteBlocker} */ ({
@@ -139,7 +159,7 @@ export const getFieldBlockers = ({
         entry,
         summary: getEntrySummary(collection, entry),
         locale,
-        keyPath,
+        keyPath: blockerKeyPath,
         messages,
       }),
     ];
@@ -177,15 +197,36 @@ export const dedupeBlockers = (blockers) => {
  * @param {IndexedDB} [args.cacheDB] Pre-opened file-cache database to reuse.
  * @param {boolean} [args.recordRedirects] Whether to record the previous paths of the entries on
  * the live site in their `aliases`. `false` reproduces the files earlier versions of the CMS wrote.
+ * @param {Entry[]} [args.originalEntries] Versions of the entries before the change that take the
+ * place of those in the store, which are the published ones.
+ * @param {boolean} [args.dryRun] Whether the changes are only looked at, so nothing remembered
+ * about the files is changed.
+ * @param {Map<string, FileState>} [args.fileStates] See `buildEntryFileChanges()`.
  * @returns {Promise<{ changes: FileChange[], savingEntries: Entry[] }>} Collected changes and the
  * entries to be saved.
  */
-export const buildTargetChanges = async ({ targets, cacheDB, recordRedirects = true }) => {
+export const buildTargetChanges = async ({
+  targets,
+  cacheDB,
+  recordRedirects = true,
+  originalEntries: givenEntries = [],
+  dryRun,
+  fileStates,
+}) => {
   if (!targets.length) {
     return { changes: [], savingEntries: [] };
   }
 
   const db = resolveCacheDB(cacheDB);
+  /** @type {Map<string, Entry>} */
+  const originalEntries = new Map();
+
+  [...givenEntries, ...allEntries.current].forEach((entry) => {
+    // The first entry with an ID wins
+    if (!originalEntries.has(entry.id)) {
+      originalEntries.set(entry.id, entry);
+    }
+  });
 
   const savingTargets = targets.map(({ entry, collection, collectionFile }) => {
     const isIndexFile = isCollectionIndexFile(collection, entry);
@@ -198,7 +239,7 @@ export const buildTargetChanges = async ({ targets, cacheDB, recordRedirects = t
       entry: recordSitePaths({
         collection,
         isIndexFile,
-        originalEntry: allEntries.current.find(({ id }) => id === entry.id),
+        originalEntry: originalEntries.get(entry.id),
         entry,
         recordRedirects,
       }),
@@ -213,6 +254,8 @@ export const buildTargetChanges = async ({ targets, cacheDB, recordRedirects = t
         entry,
         draft: createSyntheticDraft({ collection, collectionFile, isIndexFile }),
         cacheDB: db,
+        dryRun,
+        fileStates,
       }),
     ),
   );

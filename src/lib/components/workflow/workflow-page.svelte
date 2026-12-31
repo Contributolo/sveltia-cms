@@ -54,11 +54,11 @@
     getNextAssetRequestStage,
   } from '$lib/services/workflow/asset-stages';
   import { createBoardActions } from '$lib/services/workflow/board-actions.svelte';
+  import { getBoardEntries } from '$lib/services/workflow/board-entries';
   import {
     ASSET_REQUEST_MESSAGES,
     COLUMN_LABELS,
     getBoardAnnouncement,
-    getBoardEntries,
     getDiscardMessages,
     getPublishMessages,
     groupEntriesByStatus,
@@ -231,9 +231,13 @@
   const refresh = async () => {
     refreshing = true;
 
-    await actions.reportRequest(reloadUnpublishedEntries({ fresh: true }), REFRESH_MESSAGES, () => {
-      refreshing = false;
-    });
+    await actions.reportRequest(
+      reloadUnpublishedEntries({ fresh: true, rereadReviews: true }),
+      REFRESH_MESSAGES,
+      () => {
+        refreshing = false;
+      },
+    );
   };
 
   /**

@@ -885,9 +885,9 @@ custom_pages: ページ
 mobile_promo_title: Sveltia CMS がモバイルに対応しました！
 mobile_promo_button: 試してみる
 
-# New language infobar: encouraging users to switch to a newly available language
+# New language infobar: offering users another UI language, such as their browser’s
 # {$locale} is the localized language name, e.g., “French”
-new_language_available: Sveltia CMS が {$locale} に対応しました！
+new_language_available: Sveltia CMS は {$locale} でも利用できます。
 change_language: 言語を変更
 
 # Live reload infobar: shown when the CMS runs on a page that a framework’s development server (e.g.
@@ -1282,6 +1282,10 @@ readonly_role: 閲覧のみの権限があります。コンテンツやアセ�
 readonly_reference: このエントリーは読み取り専用のため、参照を削除できません。
 # {$entries} is a comma-separated list of entries, each shown as “Collection › Entry”
 cannot_rename_referenced_entry: '以下の読み取り専用エントリーが現在の名前で参照しているため、このエントリーの名前を変更できません: {$entries}'
+# {$entries} is a comma-separated list of entries, each shown as “Collection › Entry”
+cannot_rename_component_referenced_entry: '次のエントリー内のこのエントリーへの参照を自動的に更新できないため、名前を変更できません: {$entries}。先にこれらの参照を削除または変更してください。'
+# Shown in the deletion dialog for a reference made by an editor component in an entry’s body
+cannot_update_component_reference: このコンポーネント内の参照は自動的に削除できません。
 # {$entries} is a comma-separated list of entries, each shown as “Collection › Entry”
 cannot_move_referenced_asset: '以下の読み取り専用エントリーで使用されているため、このアセットを移動または名前変更できません: {$entries}'
 
@@ -1914,6 +1918,8 @@ enter_template_name: テンプレートの名前を入力してください。
 template_replace_note: この名前のテンプレートはすでに存在します。差し替えられます。
 # Note shown when some files or related entries of the entry can’t be part of the template
 template_assets_note: 未保存のファイルや、このエントリーにのみ属するファイル、未保存のエントリーへの参照は含まれません。
+# Note shown when a change held back by the rich text editor can’t be part of the template
+template_held_note: このエントリーには、コードが追加されてしまうため保存されていない変更があります。その変更は含まれません。
 # Toast shown after an entry has been saved as a template
 template_saved: テンプレートを保存しました。
 # Error shown when a template couldn’t be saved
@@ -2164,6 +2170,9 @@ preview_file: '{$name} をプレビュー'
 # Responsive design mode of the preview pane, which shows the preview at the size of a device.
 # Label of the button that turns the mode on and off
 responsive_design_mode: レスポンシブデザインモード
+# Fullscreen mode of the preview pane. Labels of the button that turns the mode on and off
+enter_preview_fullscreen: 全画面表示
+exit_preview_fullscreen: 全画面表示を終了
 # Accessible label of the bar of controls above the preview
 preview_size_controls: プレビューサイズの操作
 # Accessible label of the menu of viewport sizes
@@ -2475,6 +2484,9 @@ validation:
   # Key of a keyed List field item that is a whole number, which doesn’t keep its order in a map
   key_numeric: 項目の順序が失われるため、キーを整数のみにすることはできません。
 
+  # Change held back by the rich text editor because it would make code run
+  change_held: この項目にはコードが追加されてしまうため保存されていない変更があります。エディター内のメッセージを確認してください。
+
   # Custom field validation error
   invalid_value: 無効な値です。
   unexpected_error: 予期せぬエラーが発生しました。
@@ -2578,6 +2590,21 @@ entry_sidebar:
     include_entry: このエントリーを AI モデルと共有
     select_model: モデルを選択
     error: AI モデルが回答できませんでした。
+    # Web search by the AI model with a search service. {$service} is the service name
+    web_search:
+      # Title of the dialog asking for the API key
+      title: ウェブ検索
+      # Toggle button and its tooltip
+      toggle: ウェブを検索
+      toggle_description: AI モデルにウェブ検索を許可します。AI モデルが選んだ検索語句は {$service} に送信されます。このエントリーのテキストが含まれる場合があります。
+      # {$query} is what the AI model is searching for
+      searching: 「{$query}」をウェブで検索しています…
+      # Heading of the list of web pages found, under an answer
+      sources: 情報源
+      unsupported: 選択した AI モデルはウェブを検索できません。別のモデルを選択するか、ウェブ検索をオフにしてください。
+      # Description with embedded links
+      # {$homeHref} and {$apiKeyHref} are HTML anchor attributes for the service homepage and API key page
+      description: <a {$homeHref}>{$service}</a> にユーザー登録して、<a {$apiKeyHref}>API キー</a> をここに入力すると、AI モデルがウェブを検索できるようになります。検索ごとにサービスの料金がかかる場合があります。
     # Files attached to a message, which are sent to the AI model along with it
     attachments:
       # aria-label of the list of files
@@ -3237,6 +3264,7 @@ config:
     parse_failed: 設定ファイルを解析できませんでした。
     parse_failed_invalid_object: 設定ファイルが有効な JavaScript オブジェクトではありません。
     parse_failed_unsupported_type: 設定ファイルが有効なファイル形式ではありません。サポートされているのは YAML、TOML と JSON のみです。
+    details_unavailable: 設定にエラーがありますが、詳細を読み込めませんでした。接続を確認してページを再読み込みしてください。
     no_collection: コレクションが定義されていません。
     # Don’t localize `hide`
     no_visible_collection: 表示されるコレクションが少なくとも一つ必要です。`hide` オプションを確認してください。
@@ -3559,6 +3587,14 @@ config:
     list_field_map_key_conditional: List フィールドの `map_key_field` オプションが `{$name}` を参照していますが、各項目にはキーが必要なため、そのサブフィールドを非表示にすることはできません。`condition` オプションを削除してください。
     # {$name} is the subfield name; Don’t localize `map_key_field`, `i18n: false` and `i18n: duplicate`
     list_field_map_key_not_localized: 'List フィールドの `map_key_field` オプションが `{$name}` を参照していますが、項目にはすべてのロケールでキーが必要なため、そのサブフィールドに `i18n: false` は指定できません。`i18n: duplicate` を使うか、オプションを削除してください。'
+    # Don’t localize `sort_by` and `field`
+    list_field_sort_by_no_field: List フィールドの `sort_by` オプションには、項目の並べ替えに使うサブフィールドを指定する `field` プロパティが必要です。
+    # Don’t localize `sort_by`, `field`, `fields` and `types`
+    list_field_sort_by_field_not_allowed: '`fields` または `types` オプションのないリストは項目そのもので並べ替えられるため、List フィールドの `sort_by` オプションに `field` プロパティは指定できません。'
+    # {$name} is the subfield name, and {$widget} is its field type; Don’t localize `sort_by`
+    list_field_sort_by_invalid_type: List フィールドの `sort_by` オプションが `{$name}` を参照していますが、`{$widget}` フィールドの値は並べ替えできません。
+    # {$name} is the subfield name; Don’t localize `sort_by` and `multiple`
+    list_field_sort_by_multiple: List フィールドの `sort_by` オプションが `{$name}` を参照していますが、`multiple` オプションを持つフィールドの値は並べ替えできません。
     # Don’t localize `i18n`, `duplicate_if_empty`, `multiple` and `true`
     duplicate_if_empty_multiple: '`i18n: duplicate_if_empty` オプションは `multiple` オプションを持つフィールドではサポートされていないため、このフィールドは `i18n: true` と同様に動作します。'
     # Don’t localize `default` and `multiple`
@@ -3730,6 +3766,8 @@ config:
     localize_format_without_i18n: '`localize_format` オプションが `true` に設定されていますが、コレクションで i18n が有効になっていないため、値は英語で書き込まれます。代わりに `de` のようなロケールコードを指定してください。'
     # {$locale} is the locale code from the configuration; Don’t localize `localize_format`
     localize_format_unsupported_locale: '`localize_format` オプションに指定された `{$locale}` はサポートされていないロケールのため、値は英語で書き込まれます。'
+    # {$locale} is the locale code from the configuration; Don’t localize `locale`
+    unsupported_ui_locale: '`locale` オプションに指定された `{$locale}` はサポートされていない UI 言語のため、代わりにブラウザーの言語が使用されます。'
     # Don’t localize `preview_path`
     preview_path_no_date_field: '`preview_path` オプションで日時タグが使用されていますが、コレクションに参照可能な DateTime フィールドがないため、プレビューリンクは表示されません。'
     # {$name} is the field name from the configuration; Don’t localize `preview_path_date_field`
@@ -4605,6 +4643,15 @@ prefs:
     # {$service} is the AI service name
     field_label: '{$service} API キー'
 
+    # Services the AI Assistant searches the web with
+    web_search:
+      api_keys:
+        title: ウェブ検索サービス API キー
+        description: AI アシスタントがウェブ検索に使用するサービスの API キーを管理します。
+      # API key input label, e.g., “Firecrawl API Key”
+      # {$service} is the search service name
+      field_label: '{$service} API キー'
+
     # Section to add models of the user’s own, such as one served by Ollama on their computer
     custom_models:
       title: 独自のモデル
@@ -4634,6 +4681,7 @@ prefs:
       model_url: エンドポイント URL (省略可)
       vision: 画像を受け付ける
       thinking: 回答前に思考する
+      max_input_tokens: 最大入力トークン数
       max_output_tokens: 最大出力トークン数
       error:
         missing_name: プロバイダー名を入力してください。

@@ -90,6 +90,7 @@ const resetCollectors = () => {
     warnings: new Set(),
     mediaFields: new Set(),
     relationFields: new Set(),
+    richTextFields: new Set(),
     formatLocales: new Set(),
   });
 };
@@ -215,6 +216,10 @@ const applyRawConfigNow = async (rawConfig, { partial = false } = {}) => {
   }
 
   normalizeConfig(config);
+
+  if (partial) {
+    config._partial = true;
+  }
 
   // DateTime field values are parsed and formatted synchronously, so the locales they’re written
   // in have to be ready before the content is loaded. So does the library cleaning the accents of

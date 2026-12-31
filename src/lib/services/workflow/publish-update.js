@@ -7,6 +7,7 @@
 import equal from 'fast-deep-equal';
 
 import { callEventHooks } from '$lib/services/api/events';
+import { copyContent } from '$lib/services/api/plain-content';
 import { pollUntil } from '$lib/services/backends/git/shared/poll';
 import { createEntryChangedRefusal } from '$lib/services/backends/git/shared/publish-refusal';
 import { isCollectionIndexFile } from '$lib/services/contents/collection/entries/index-file';
@@ -15,9 +16,10 @@ import {
   buildEntryUpdateChanges,
   createSyntheticDraft,
 } from '$lib/services/contents/entry/changes';
+import { createOwnLinkUpdater } from '$lib/services/contents/entry/links/update';
 import { refreshPermalinks } from '$lib/services/contents/entry/permalink';
-import { isPlainObject, mapValuesDeep, unflattenMap } from '$lib/services/utils/object';
-import { reviewPullRequest } from '$lib/services/workflow/status';
+import { unflattenMap } from '$lib/services/utils/object';
+import { recordApproval } from '$lib/services/workflow/status';
 
 /**
  * @import {
@@ -50,13 +52,6 @@ import { reviewPullRequest } from '$lib/services/workflow/status';
  * commit for.
  */
 const HEAD_POLL = { attempts: 5, interval: 1000 };
-/**
- * Copy the given content, including the arrays and plain objects in it, which unflattening the
- * content fills in place.
- * @param {FlattenedEntryContent | undefined} content Content.
- * @returns {any} Copy.
- */
-const copyContent = (content) => mapValuesDeep(content, () => undefined, isPlainObject);
 /**
  * Check whether two flattened contents hold the same data. They’re compared unflattened, as the
  * hooks get and return them, so a difference in how the key paths are laid out isn’t a change.
@@ -109,7 +104,16 @@ export const runPrePublishHook = async ({ entry, collection, collectionFile }) =
 
   const isIndexFile = isCollectionIndexFile(collection, entry);
   // The permalink stored with the entry can depend on a field the hooks have changed, like a date
-  const updatedEntry = refreshPermalinks({ collection, isIndexFile, entry: hookedEntry });
+  const refreshedEntry = refreshPermalinks({ collection, isIndexFile, entry: hookedEntry });
+
+  // So can the URL of its page, which the entry can have a link to
+  const updatedEntry = createOwnLinkUpdater({
+    collection,
+    collectionFile,
+    originalEntry: entry,
+    savingEntry: refreshedEntry,
+  }).update(refreshedEntry);
+
   const changedPaths = getChangedPaths(updatedEntry);
 
   const draft = createSyntheticDraft({
@@ -183,7 +187,14 @@ export const recheckPullRequest = async ({
   await verify(mergeState);
 
   if (status === 'pending_publish') {
-    await reviewPullRequest(pullRequest, true, async () => {});
+    // The merge follows, so the reviews aren’t read again
+    await recordApproval(pullRequest, {
+      /**
+       * Pass, as the pull request has just been verified above.
+       */
+      verify: async () => {},
+      skipReviewReload: true,
+    });
   }
 
   return mergeState;

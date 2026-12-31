@@ -166,7 +166,8 @@
  * that the original file name is kept, or slugified if the `slugify_filename` option is enabled.
  * @property {FileTransformations} [transformations] File transformation option map. The key is an
  * original format like `png` or `jpeg`. It can also be `raster_image` that matches any supported
- * raster image format. See the
+ * raster image format. An image replacing an existing asset is saved in the format of that asset
+ * instead of the `format` option. See the
  * [documentation](https://sveltiacms.app/docs/media/features#image-optimization) for details.
  */
 
@@ -1365,6 +1366,17 @@
  */
 
 /**
+ * Sort options for a List field, which keep the items in order. Items with an empty or missing
+ * value go last, and items with the same value keep their order.
+ * @typedef {object} ListFieldSortOptions
+ * @property {FieldKeyPath} [field] Subfield to sort the items by, e.g. `title` or `author.name`.
+ * Required for a list with `fields`, `field_groups` or `types`. A list without subfields or with a
+ * single `field` is sorted by its items, so it must be omitted there. The subfield can’t be a
+ * List, Object, KeyValue, Map, Code, RichText, File or Image field, or take multiple values.
+ * @property {'ascending' | 'descending'} [direction] Sort direction. Default: `ascending`.
+ */
+
+/**
  * List field properties.
  * @typedef {object} ListFieldProps
  * @property {'list'} widget Field type.
@@ -1381,6 +1393,9 @@
  * @property {Record<LocaleCode, string>} [label_singular_localized] Singular labels for specific
  * locales, keyed by locale code, taking precedence over `label_singular`. See the
  * [documentation](https://sveltiacms.app/docs/i18n/options#localized-field-options) for details.
+ * @property {ListFieldSortOptions} [sort_by] Keep the items sorted. They’re sorted when the focus
+ * leaves the list and when the entry is saved, and users can’t reorder them by hand. Default: none,
+ * so the items stay in the order users put them in.
  * @see https://decapcms.org/docs/widgets/#List
  * @see https://sveltiacms.app/docs/fields/list
  */
@@ -1419,7 +1434,8 @@
  * @property {boolean} [allow_remove] Whether to allow users to remove items from the list. Default:
  * `true`.
  * @property {boolean} [allow_duplicate] Whether to allow users to duplicate items in the list.
- * Default: `true`.
+ * Default: the value of `allow_add`. Set it to `true` to keep duplicating available when
+ * `allow_add` is `false`.
  * @property {boolean} [allow_reorder] Whether to allow users to reorder items in the list. Default:
  * `true`.
  * @property {boolean} [add_to_top] Whether to add new items to the top of the list instead of the
@@ -2663,6 +2679,8 @@
  * @property {string} [instructions] Instructions for the AI model, such as a style guide, which are
  * added to every request. The instructions for a collection or file are added to those for the
  * whole site.
+ * @property {boolean} [web_search] Whether to let users have the AI model search the web, using
+ * their own API key for a search service. Default: `true`.
  */
 
 /**
@@ -2708,6 +2726,16 @@
  * the New Folder button for repository folders in the Select File/Image dialog. Files can still be
  * uploaded with an entry through its fields. It doesn’t apply to Cloudinary and ImageKit, whose own
  * widgets are used to manage files.
+ * @property {boolean} [rename] Whether files can be renamed in the Asset Library. Default: `true`.
+ * Set it to `false` to keep file paths fixed, e.g. when site templates or stylesheets, which the
+ * CMS can’t see, refer to them. Uploading, replacing, editing and deleting files still work, and
+ * replacing a file keeps its path. Renaming a folder changes the path of every file in it, so it
+ * takes both this option and `move`. It applies to files in the repository and on cloud storage
+ * services, but not to Cloudinary and ImageKit, whose own widgets are used to manage files. Files
+ * moved by saving an entry are unaffected.
+ * @property {boolean} [move] Whether files can be moved to another folder in the Asset Library,
+ * including by dragging them onto a folder. Default: `true`. Set it to `false` to keep file paths
+ * fixed; see `rename` for what else it affects.
  * @see https://sveltiacms.app/docs/ui/asset-library
  */
 
@@ -3509,8 +3537,8 @@
  * Custom logo options.
  * @typedef {object} LogoOptions
  * @property {string} [src] Absolute URL or absolute path to the site logo that will be displayed on
- * the entrance page and the browser’s tab (favicon). A square image works best. Falls back to the
- * deprecated `logo_url` option.
+ * the entrance page, and in the browser’s tab unless the `favicon` option is set. A square image
+ * works best. Falls back to the deprecated `logo_url` option.
  * @property {boolean} [show_in_header] Whether to show the logo in the header. It has no effect
  * unless a custom logo is set with `src`. Default: `true`.
  */
@@ -3710,7 +3738,7 @@
 /**
  * AI model of a provider in the `ai_providers` option, in the format of VS Code’s
  * `chatLanguageModels.json`, so a model configured for VS Code can be copied as is. The options VS
- * Code uses for its agent, such as `toolCalling` or `vision`, are accepted but ignored.
+ * Code uses for its agent, such as `editTools` or `streaming`, are accepted but ignored.
  * @typedef {object} AiModelConfig
  * @property {string} id Model identifier sent to the API, e.g. `llama3.1:8b`.
  * @property {string} [name] Display name shown in the model picker. Default: the `id` option.
@@ -3722,7 +3750,10 @@
  * @property {AiApiType} [apiType] API type of the endpoint. Default: the provider-level `apiType`
  * option, or else the type the `url` ends with, or else `chat-completions`.
  * @property {number} [maxOutputTokens] Maximum number of output tokens the model generates. A
- * request asks for 16,000 tokens at most.
+ * request asks for no more than this, and usually for 16,000 tokens at most. The AI Assistant asks
+ * for more, up to this number, if the entry has a value too long to be given back within 16,000,
+ * and sends a single value of the entry up to this length, between 20,000 characters and the limit
+ * for all the values, if the input limit of the model is known.
  * @property {boolean} [thinking] Whether the model thinks before answering. With the Messages API,
  * thinking is turned off for a translation unless the model takes a reasoning effort. Default:
  * `false`.
@@ -3737,11 +3768,15 @@
  * request to the model. `${apiKey}` in a value is replaced with the API key. A well-known
  * authentication header, such as `Authorization` or `api-key`, replaces the default one, which is
  * `x-api-key` for the Messages API and `Authorization: Bearer` for the others.
- * @property {boolean} [toolCalling] Ignored.
+ * @property {boolean} [toolCalling] Whether the model can call tools, which the AI Assistant needs
+ * to search the web. Default: `true`.
  * @property {boolean} [vision] Whether the model accepts images, so it can be picked to describe an
  * image or to find its focal point. Default: `false`.
- * @property {number} [maxInputTokens] Ignored.
- * @property {number} [contextWindow] Ignored.
+ * @property {number} [maxInputTokens] Maximum number of input tokens the model takes. The AI
+ * Assistant sends half as many characters of the values of the entry, between 100,000 and 200,000.
+ * Without it or `contextWindow`, up to 100,000 characters are sent, and 20,000 of a single value.
+ * @property {number} [contextWindow] Total number of tokens of the input and the output. Without
+ * `maxInputTokens`, the input limit is this minus `maxOutputTokens`, or minus 16,000 without it.
  * @property {string[]} [editTools] Ignored.
  * @property {boolean} [streaming] Ignored. Responses are never streamed.
  * @property {boolean} [zeroDataRetentionEnabled] Ignored.
@@ -3792,6 +3827,9 @@
  * [manually initializing the CMS](https://sveltiacms.app/docs/api/initialization). This works
  * only in the `CMS.init()` method’s `config` option. Default: `true`.
  * @property {Backend} backend Backend options.
+ * @property {string} [locale] Initial UI language, as a language tag like `fa` or `pt-BR`. The
+ * Netlify/Decap CMS codes, like `zh_Hans`, are accepted as well. Users can change the language in
+ * the Settings dialog at any time. Default: the browser’s language.
  * @property {'' | PublishModeType | PublishModeOptions} [publish_mode] Publish mode, or an object
  * with the publish mode and its options. An empty string is the same as `simple`. Default:
  * `simple`. It can be overridden for each collection with the collection-level `publish_mode`
@@ -3821,6 +3859,9 @@
  * DEPRECATED: This option is superseded by the new `logo.src` option. See the documentation
  * https://sveltiacms.app/docs/customization/branding#logo for details.
  * @property {LogoOptions} [logo] Site logo options.
+ * @property {string} [favicon] Absolute URL or absolute path to the icon displayed in the browser’s
+ * tab. If the configuration is split with the `backend.private_config` option, put it in the public
+ * file to have the icon on the sign-in page as well. Default: the logo.
  * @property {ThemeOptions} [theme] Theme options to customize the colors, fonts and corners of the
  * UI. If the configuration is split with the `backend.private_config` option, put it in the public
  * file to have the theme on the sign-in page as well.

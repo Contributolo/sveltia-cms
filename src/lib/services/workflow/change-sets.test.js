@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { callEventHooks } from '$lib/services/api/events';
 import { getAssetFoldersByPath } from '$lib/services/assets/folders';
 import { isInCmsFolder } from '$lib/services/assets/reserved';
+import { backend } from '$lib/services/backends';
 import { mergeLockedBranch } from '$lib/services/backends/branch-access';
 import { changeSet } from '$lib/services/backends/branch-selection';
 import { PUBLISH_REFUSED } from '$lib/services/backends/git/shared/publish-refusal';
@@ -42,7 +43,11 @@ import {
 import { reloadUnpublishedEntries } from '$lib/services/workflow/load';
 import { forkedRepository } from '$lib/services/workflow/open-authoring';
 import { getWorkflowService } from '$lib/services/workflow/service';
-import { reviewPullRequest, verifyBeforeApproval } from '$lib/services/workflow/status';
+import {
+  recordApproval,
+  verifyBeforeApproval,
+  withdrawRecordedApproval,
+} from '$lib/services/workflow/status';
 
 const BRANCH = 'cms/=changes/spring-3f2a9c';
 
@@ -60,6 +65,14 @@ const workflow = vi.hoisted(() => ({
 
 vi.mock('$lib/services/backends', () => ({
   backend: { current: { repository: { branch: 'cms/=changes/a', baseBranch: 'main' } } },
+}));
+vi.mock('$lib/services/contents/file/process', () => ({
+  prepareEntries: vi.fn(async ([{ text, path }]) => ({
+    entries: JSON.parse(text).map((/** @type {any} */ content) => ({
+      locales: { _default: { path, content } },
+    })),
+    errors: [],
+  })),
 }));
 vi.mock('@sveltia/utils/crypto', () => ({ generateUUID: vi.fn(() => '3f2a9c00') }));
 vi.mock('$lib/services/api/events', () => ({ callEventHooks: vi.fn() }));
@@ -93,7 +106,10 @@ vi.mock('$lib/services/contents', () => ({
   allEntryFolders: { current: [] },
 }));
 vi.mock('$lib/services/contents/collection', () => ({ getCollection: vi.fn() }));
-vi.mock('$lib/services/contents/collection/entries', () => ({ matchesCollectionFilter: vi.fn() }));
+vi.mock('$lib/services/contents/collection/entries', () => ({
+  getEntriesByCollection: vi.fn(() => []),
+  matchesCollectionFilter: vi.fn(),
+}));
 vi.mock('$lib/services/contents/collection/files', () => ({ getCollectionFile: vi.fn() }));
 vi.mock('$lib/services/contents/editor/route', () => ({
   getEntryEditorPath: vi.fn((collectionName, name) => `/${collectionName}/${name}`),
@@ -117,7 +133,8 @@ vi.mock('$lib/services/workflow/service', () => ({
   getWorkflowService: vi.fn(() => workflow),
 }));
 vi.mock('$lib/services/workflow/status', () => ({
-  reviewPullRequest: vi.fn(),
+  recordApproval: vi.fn(),
+  withdrawRecordedApproval: vi.fn(),
   verifyBeforeApproval: vi.fn(),
 }));
 vi.mock('$lib/services/workflow/stages', async (importOriginal) => ({
@@ -441,12 +458,44 @@ describe('moveChangeSet()', () => {
     expect(changeSetRequests.current[0].status).toBe('pending_publish');
     expect(changeSetRequests.current[0].files).toEqual(request.files);
     expect(changeSetRequests.current[1]).toBe(other);
-    expect(reviewPullRequest).toHaveBeenCalledWith(
-      expect.anything(),
-      true,
-      expect.any(Function),
-      undefined,
-    );
+    expect(recordApproval).toHaveBeenCalledWith(expect.anything(), {
+      verify: expect.any(Function),
+      body: undefined,
+      skipReviewReload: undefined,
+    });
+  });
+
+  test('keeps what was saved while the stage was being changed', async () => {
+    const request = createRequest({ status: 'draft' });
+    const saved = { ...request, headSHA: 'bbb', files: [{ path: 'content/b.md' }] };
+
+    changeSetRequests.current = [request];
+    workflow.updateStatus.mockImplementation(async () => {
+      changeSetRequests.current = [saved];
+
+      return { ...request, number: 2 };
+    });
+
+    const moved = await moveChangeSet(request, 'pending_review');
+
+    expect(changeSetRequests.current).toEqual([{ ...saved, number: 2, status: 'pending_review' }]);
+    // What is acted on stays at the head the user has seen
+    expect(moved.headSHA).toBe('aaa');
+    expect(moved.files).toEqual(request.files);
+  });
+
+  test('doesn’t add back a set removed while the stage was being changed', async () => {
+    const request = createRequest({ status: 'draft' });
+
+    changeSetRequests.current = [request];
+    workflow.updateStatus.mockImplementation(async () => {
+      changeSetRequests.current = [];
+
+      return request;
+    });
+    await moveChangeSet(request, 'pending_review');
+
+    expect(changeSetRequests.current).toEqual([]);
   });
 
   test('withdraws the approval of a set taken back', async () => {
@@ -454,7 +503,9 @@ describe('moveChangeSet()', () => {
 
     workflow.updateStatus.mockResolvedValue(request);
     await moveChangeSet(request, 'draft');
-    expect(reviewPullRequest).toHaveBeenCalledWith(expect.anything(), false);
+    expect(withdrawRecordedApproval).toHaveBeenCalledWith(expect.anything(), {
+      skipReviewReload: undefined,
+    });
   });
 
   test('reviews nothing between the earlier stages', async () => {
@@ -462,7 +513,8 @@ describe('moveChangeSet()', () => {
 
     workflow.updateStatus.mockResolvedValue(request);
     await moveChangeSet(request, 'pending_review');
-    expect(reviewPullRequest).not.toHaveBeenCalled();
+    expect(recordApproval).not.toHaveBeenCalled();
+    expect(withdrawRecordedApproval).not.toHaveBeenCalled();
   });
 });
 
@@ -472,7 +524,8 @@ describe('moveChangeSet() approval', () => {
   beforeEach(async () => {
     const actual = /** @type {any} */ (await vi.importActual('$lib/services/workflow/status'));
 
-    vi.mocked(reviewPullRequest).mockImplementation(actual.reviewPullRequest);
+    vi.mocked(recordApproval).mockImplementation(actual.recordApproval);
+    vi.mocked(withdrawRecordedApproval).mockImplementation(actual.withdrawRecordedApproval);
     vi.mocked(verifyBeforeApproval).mockImplementation(actual.verifyBeforeApproval);
     Object.assign(workflow, { approve });
     workflow.updateStatus.mockResolvedValue({ headSHA: 'zzz' });
@@ -480,7 +533,8 @@ describe('moveChangeSet() approval', () => {
   });
 
   afterEach(() => {
-    vi.mocked(reviewPullRequest).mockReset();
+    vi.mocked(recordApproval).mockReset();
+    vi.mocked(withdrawRecordedApproval).mockReset();
   });
 
   const request = createRequest({ status: 'pending_review' });
@@ -715,15 +769,79 @@ describe('publishChangeSet()', () => {
     await publishChangeSet(request);
 
     expect(workflow.updateStatus).toHaveBeenCalledWith(request, 'pending_publish');
-    expect(reviewPullRequest).toHaveBeenCalledWith(
-      expect.anything(),
-      true,
-      expect.any(Function),
-      undefined,
-    );
+    expect(recordApproval).toHaveBeenCalledWith(expect.anything(), {
+      verify: expect.any(Function),
+      body: undefined,
+      // The merge follows
+      skipReviewReload: true,
+    });
     expect(workflow.publish).toHaveBeenCalledWith(
       expect.objectContaining({ status: 'pending_publish', files: request.files }),
     );
+  });
+
+  describe('with a file holding all entries', () => {
+    const path = 'content/all.json';
+    const files = [{ path, status: 'modified', mode: '100644' }];
+    const fetchFileText = vi.fn();
+
+    /**
+     * Get the titles of the entries the `prePublish` hooks have run on.
+     * @returns {string[]} Titles.
+     */
+    const getHookedTitles = () =>
+      vi
+        .mocked(callEventHooks)
+        .mock.calls.filter(([{ type }]) => type === 'prePublish')
+        .map(([{ entry }]) => entry.locales._default.content.title);
+
+    beforeEach(() => {
+      Object.assign(/** @type {any} */ (backend.current), { fetchFileText });
+      workflow.fetchMergeState.mockResolvedValue(createState({ files }));
+      allEntries.current = /** @type {any} */ (
+        ['B', 'A', 'C', 'A'].map((title, arrayIndex) => ({
+          id: `${arrayIndex}`,
+          arrayIndex,
+          paths: [path],
+          locales: { _default: { path, content: { title } } },
+        }))
+      );
+    });
+
+    afterEach(() => {
+      delete (/** @type {any} */ (backend.current).fetchFileText);
+    });
+
+    test('runs the hooks only on the entries the set adds or changes', async () => {
+      fetchFileText.mockResolvedValue(JSON.stringify([{ title: 'A' }, { title: 'B' }]));
+
+      await publishChangeSet(createRequest({ files: [{ path }] }));
+
+      expect(fetchFileText).toHaveBeenCalledExactlyOnceWith(path, { working: true });
+      // The second `A` is one more than the base branch has
+      expect(getHookedTitles()).toEqual(['C', 'A']);
+      expect(callEventHooks).toHaveBeenCalledTimes(4);
+    });
+
+    test('runs the hooks on every entry of a new file', async () => {
+      fetchFileText.mockResolvedValue(undefined);
+
+      await publishChangeSet(createRequest({ files: [{ path }] }));
+
+      expect(getHookedTitles()).toEqual(['B', 'A', 'C', 'A']);
+    });
+
+    test('refuses to publish when the base branch file can’t be read', async () => {
+      fetchFileText.mockRejectedValue(new Error('offline'));
+
+      await expect(publishChangeSet(createRequest({ files: [{ path }] }))).rejects.toThrow(
+        'offline',
+      );
+
+      // A hook may be there to block the publishing, so it can’t be skipped
+      expect(callEventHooks).not.toHaveBeenCalled();
+      expect(workflow.publish).not.toHaveBeenCalled();
+    });
   });
 
   test('joins a publish in flight', async () => {
@@ -801,13 +919,13 @@ describe('publishChangeSet()', () => {
         expect.objectContaining({ branch: BRANCH, pullRequest: request }),
       );
       expect(reviewedHead.current).toBe('bbb');
-      expect(reviewPullRequest).toHaveBeenCalledWith(
-        expect.objectContaining({ headSHA: 'bbb' }),
-        true,
-        expect.any(Function),
-      );
+      expect(recordApproval).toHaveBeenCalledWith(expect.objectContaining({ headSHA: 'bbb' }), {
+        verify: expect.any(Function),
+        body: undefined,
+        skipReviewReload: true,
+      });
       // The callback has nothing left to check
-      await vi.mocked(reviewPullRequest).mock.calls[0][2]?.();
+      await vi.mocked(recordApproval).mock.calls[0][1]?.verify?.();
       expect(workflow.publish).toHaveBeenCalledWith(
         expect.objectContaining({
           headSHA: 'bbb',
@@ -839,7 +957,7 @@ describe('publishChangeSet()', () => {
         expect.objectContaining({ headSHA: 'bbb' }),
         'pending_publish',
       );
-      expect(reviewPullRequest).toHaveBeenCalledOnce();
+      expect(recordApproval).toHaveBeenCalledOnce();
     });
 
     test('keeps the new head when the merge fails', async () => {
@@ -850,7 +968,7 @@ describe('publishChangeSet()', () => {
 
       await expect(publishChangeSet(request)).rejects.toThrow('refused');
       expect(changeSetRequests.current[0].headSHA).toBe('bbb');
-      expect(reviewPullRequest).not.toHaveBeenCalled();
+      expect(recordApproval).not.toHaveBeenCalled();
     });
 
     test('refuses a commit that has landed on top of one made elsewhere', async () => {
@@ -866,7 +984,7 @@ describe('publishChangeSet()', () => {
         expect.objectContaining({ cause: { reason: 'entry_changed', paths: [] } }),
       );
       expect(reviewedHead.current).toBe('aaa');
-      expect(reviewPullRequest).not.toHaveBeenCalled();
+      expect(recordApproval).not.toHaveBeenCalled();
       expect(workflow.publish).not.toHaveBeenCalled();
     });
 

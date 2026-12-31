@@ -30,10 +30,18 @@ import {
 } from '$lib/services/workflow/asset-list';
 import { canManageAssetRequest, canPublishAssetRequest } from '$lib/services/workflow/asset-stages';
 import { getBranchName, parseBranchName } from '$lib/services/workflow/branch';
-import { removeByBranch, upsertByBranch } from '$lib/services/workflow/branch-list';
+import {
+  applyMovedRequest,
+  removeByBranch,
+  upsertByBranch,
+} from '$lib/services/workflow/branch-list';
 import { assertListedFiles, assertMergeable } from '$lib/services/workflow/merge-rules';
 import { getWorkflowService } from '$lib/services/workflow/service';
-import { reviewPullRequest, verifyBeforeApproval } from '$lib/services/workflow/status';
+import {
+  recordApproval,
+  verifyBeforeApproval,
+  withdrawRecordedApproval,
+} from '$lib/services/workflow/status';
 import { createPullRequestTitle } from '$lib/services/workflow/title';
 import { applyCommitToFiles } from '$lib/services/workflow/unpublished-store';
 import { classifyPath } from '$lib/services/workflow/verify';
@@ -266,17 +274,23 @@ export const publishAssetRequest = async (pullRequest) => {
 /**
  * Move the given asset pull request to the given review stage, which changes the label and the
  * draft state of the pull request on the Git service. Moving it to the ready stage also approves
- * it, and moving it back withdraws the approval; see {@link reviewPullRequest}.
+ * it, and moving it back withdraws the approval; see {@link recordApproval} and
+ * {@link withdrawRecordedApproval}.
  * @param {WorkflowPullRequest} pullRequest Pull request, as the user has seen it.
  * @param {WorkflowStatus} status New status.
  * @param {object} [options] Options.
  * @param {string} [options.reviewBody] Text of a review approving the files, submitted with the
  * approval.
+ * @param {boolean} [options.skipReviewReload] See {@link recordApproval}.
  * @returns {Promise<void>}
  * @throws {Error} When the pull request is no longer in the store, or can’t be updated, including,
  * with a `PUBLISH_REFUSED` message, when it can’t be approved; see {@link verifyBeforeApproval}.
  */
-export const moveAssetRequest = async (pullRequest, status, { reviewBody } = {}) => {
+export const moveAssetRequest = async (
+  pullRequest,
+  status,
+  { reviewBody, skipReviewReload } = {},
+) => {
   const current = assetRequests.current.find(({ branch }) => branch === pullRequest.branch);
 
   if (!current) {
@@ -300,30 +314,21 @@ export const moveAssetRequest = async (pullRequest, status, { reviewBody } = {})
     : undefined;
 
   const updated = await workflow.updateStatus(current, status);
+
   // Keeps what has been saved in this tab meanwhile
-  const latest = assetRequests.current.find(({ branch }) => branch === current.branch) ?? current;
+  assetRequests.current = applyMovedRequest(assetRequests.current, current.branch, updated, status);
 
-  upsertAssetRequest({
-    ...latest,
-    ...updated,
-    headSHA: latest.headSHA,
-    files: latest.files,
-    status,
-  });
-
-  if (approving) {
+  if (verified) {
     // Pinned to the commit verified, not whatever the backend reports now
-    await reviewPullRequest(
+    await recordApproval(
       { ...current, ...updated, headSHA: current.headSHA },
-      true,
-      verified,
-      reviewBody,
+      { verify: verified, body: reviewBody, skipReviewReload },
     );
   }
 
   // The approval given for the ready stage doesn’t outlive it
   if (current.status === 'pending_publish' && status !== 'pending_publish') {
-    await reviewPullRequest(current, false);
+    await withdrawRecordedApproval(current, { skipReviewReload });
   }
 };
 

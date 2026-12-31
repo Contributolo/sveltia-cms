@@ -14,9 +14,9 @@ import {
 } from '$lib/services/workflow';
 import { trackDeployingEntry } from '$lib/services/workflow/deploy';
 import { forkedRepository } from '$lib/services/workflow/open-authoring';
-import { loadReviewActivity } from '$lib/services/workflow/reviews/load';
+import { refreshReview } from '$lib/services/workflow/reviews/load';
 import { resetReviews, reviewNotice } from '$lib/services/workflow/reviews/state';
-import { approveEntry, updateWorkflowStatus } from '$lib/services/workflow/status';
+import { approveEntry, recordApproval, updateWorkflowStatus } from '$lib/services/workflow/status';
 import { upsertUnpublishedEntry } from '$lib/services/workflow/unpublished-store';
 import { createEntry, workflowService } from '$lib/test/workflow';
 
@@ -46,7 +46,7 @@ vi.mock('$lib/services/backends/save');
 vi.mock('$lib/services/contents/draft/save/file-changes', () => ({ resolveCacheDB: vi.fn() }));
 vi.mock('$lib/services/deployments/resolve');
 vi.mock('$lib/services/workflow/deploy');
-vi.mock('$lib/services/workflow/reviews/load', () => ({ loadReviewActivity: vi.fn() }));
+vi.mock('$lib/services/workflow/reviews/load', () => ({ refreshReview: vi.fn() }));
 vi.mock('$lib/services/workflow/assets', async (importOriginal) => ({
   ...(await importOriginal()),
   getUsedAssetPaths: vi.fn(() => new Set()),
@@ -217,7 +217,7 @@ describe('workflow/status', () => {
           );
           // The pull request is out of the draft state by the time it’s approved
           expect(workflowService.updateStatus).toHaveBeenCalledBefore(workflowService.approve);
-          expect(workflowService.approve).toHaveBeenCalledBefore(vi.mocked(loadReviewActivity));
+          expect(workflowService.approve).toHaveBeenCalledBefore(vi.mocked(refreshReview));
         },
       );
 
@@ -234,12 +234,22 @@ describe('workflow/status', () => {
           );
           expect(workflowService.approve).not.toHaveBeenCalled();
           // So the card doesn’t go on saying it’s approved
-          expect(loadReviewActivity).toHaveBeenCalledExactlyOnceWith(
+          expect(refreshReview).toHaveBeenCalledExactlyOnceWith(
             expect.objectContaining({ number: 1 }),
-            { force: true },
           );
         },
       );
+
+      test.each([
+        ['pending_review', 'pending_publish'],
+        ['pending_publish', 'draft'],
+      ])('reads no reviews from %s to %s when told not to', async (from, to) => {
+        await updateWorkflowStatus(createColleagueEntry(from), /** @type {any} */ (to), {
+          skipReviewReload: true,
+        });
+
+        expect(refreshReview).not.toHaveBeenCalled();
+      });
 
       test.each([
         ['draft', 'pending_review'],
@@ -656,6 +666,19 @@ describe('workflow/status', () => {
       expect(workflowService.submitReview).not.toHaveBeenCalled();
     });
 
+    test('leaves reading the reviews to the caller when told to', async () => {
+      const entry = createEntry('cms/posts/hello', 'pending_publish');
+
+      entry.workflow.pullRequest.headSHA = 'abc';
+
+      await approveEntry(entry, { reviewedHeadSHA: 'abc', skipReviewReload: true });
+      expect(workflowService.approve).toHaveBeenCalled();
+      expect(refreshReview).not.toHaveBeenCalled();
+
+      await approveEntry(entry, { reviewedHeadSHA: 'abc' });
+      expect(refreshReview).toHaveBeenCalledOnce();
+    });
+
     test('approves an entry without moving it, once verified', async () => {
       const entry = createEntry('cms/posts/hello', 'pending_publish');
 
@@ -670,6 +693,20 @@ describe('workflow/status', () => {
       await expect(approveEntry(entry, { reviewedHeadSHA: 'old' })).rejects.toThrow(
         'publish_refused',
       );
+    });
+  });
+
+  describe('recordApproval', () => {
+    test('doesn’t approve without a check of the pull request', async () => {
+      vi.spyOn(console, 'warn').mockImplementationOnce(() => {});
+
+      await recordApproval(
+        createEntry('cms/posts/hello').workflow.pullRequest,
+        /** @type {any} */ ({}),
+      );
+
+      expect(workflowService.approve).not.toHaveBeenCalled();
+      expect(reviewNotice.current).toEqual({ key: 'workflow.review.approval_failed' });
     });
   });
 });

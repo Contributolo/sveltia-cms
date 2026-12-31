@@ -1,4 +1,4 @@
-import { sanitize } from 'isomorphic-dompurify';
+import { sanitizeToBody } from '$lib/services/utils/sanitize';
 
 /**
  * Sanitization options for DOMPurify to allow `blob` URLs for images, which are commonly used for
@@ -11,6 +11,9 @@ import { sanitize } from 'isomorphic-dompurify';
  * they’re removed, except the disabled check boxes of a task list, which {@link filterInputs}
  * enforces. Inline styles are kept, because the syntax highlighting relies on them, but filtered by
  * {@link filterInlineStyle}.
+ *
+ * A `<template>` element is never displayed, and its content isn’t reached by the passes that
+ * follow DOMPurify in {@link sanitizeRichTextHTML}, so it’s removed as well.
  * @see https://github.com/cure53/DOMPurify/issues/549
  * @see https://github.com/cure53/DOMPurify#control-permitted-attribute-values.
  * @see https://github.com/cure53/DOMPurify/wiki/Default-TAGs-ATTRIBUTEs-allow-list-&-blocklist
@@ -19,7 +22,7 @@ export const SANITIZE_OPTIONS = {
   ALLOWED_URI_REGEXP: /^(?:(?:(?:f|ht)tps?|mailto|tel|blob):|[^a-z]|[a-z+.-]+(?:[^a-z+.\-:]|$))/i,
   ADD_TAGS: ['iframe'],
   ADD_ATTR: ['allow', 'allowfullscreen', 'referrerpolicy', 'sandbox'],
-  FORBID_TAGS: ['style', 'form', 'button', 'textarea', 'select', 'option'],
+  FORBID_TAGS: ['style', 'form', 'button', 'textarea', 'select', 'option', 'template'],
 };
 
 /**
@@ -261,13 +264,28 @@ const validateIframe = (iframe) => {
 };
 
 /**
+ * Namespace of MathML elements, any of which is a link in Firefox and WebKit if it has an `href`.
+ */
+const MATHML_NAMESPACE = 'http://www.w3.org/1998/Math/MathML';
+
+/**
  * Make every link open in a new tab without access to the CMS window. The preview is rendered in
  * the app’s own document, so a link written by another user would otherwise replace the CMS, losing
  * unsaved work and possibly showing a look-alike sign-in page. This is done after DOMPurify, which
  * drops any `target` in the content, so an author can’t pick another one.
+ *
+ * MathML elements lose their `href` instead, because Firefox and WebKit ignore `target` on them,
+ * so a click on one would still replace the CMS.
  * @param {HTMLElement} body Sanitized content.
  */
 const openLinksSafely = (body) => {
+  body.querySelectorAll('*').forEach((element) => {
+    if (element.namespaceURI === MATHML_NAMESPACE) {
+      element.removeAttribute('href');
+      element.removeAttribute('xlink:href');
+    }
+  });
+
   // An SVG link can have an `xlink:href` attribute instead of `href`
   body.querySelectorAll('a, area').forEach((link) => {
     if (link.hasAttribute('href') || link.hasAttribute('xlink:href')) {
@@ -289,9 +307,16 @@ const openLinksSafely = (body) => {
  */
 export const sanitizeRichTextHTML = (html, options = {}, { openLinksInNewTab = true } = {}) => {
   // First pass: sanitize with DOMPurify, returning a DOM element
-  const body = /** @type {HTMLBodyElement} */ (
-    sanitize(html, { ...SANITIZE_OPTIONS, ...options, RETURN_DOM: true })
-  );
+  const body = sanitizeToBody(html, { ...SANITIZE_OPTIONS, ...options });
+
+  if (!body) {
+    return '';
+  }
+
+  /* v8 ignore next 3 -- a `<frameset>` takes the place of the body, but only in a real browser */
+  if (!body) {
+    return '';
+  }
 
   // Second pass: validate and secure all iframes
   const iframes = Array.from(body.querySelectorAll('iframe'));

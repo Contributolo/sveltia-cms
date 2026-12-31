@@ -41,11 +41,13 @@
  * TagComponentOptions,
  * ListFieldWithSubFields,
  * LocaleCode,
+ * MarkdownField,
  * MediaField,
  * ObjectFieldWithSubFields,
  * RasterImageFormat,
  * RawEntryContent,
  * RelationField,
+ * RichTextField,
  * S3MediaLibrary,
  * SelectField,
  * SelectFieldValue,
@@ -76,6 +78,8 @@
  * @typedef {object} CmsConfigExtraProps
  * @property {string} _siteURL `site_url` or the current `location.origin` if it’s not set.
  * @property {string} _baseURL The base/origin of `_siteURL`.
+ * @property {boolean} [_partial] Whether this is the public part of a configuration whose rest is
+ * in a private configuration file, which hasn’t been read yet.
  * @property {CollectionGroupInfo[]} [_collectionGroups] Collection groups, whose items have been
  * moved to the `collections` and `singletons` options.
  */
@@ -150,7 +154,7 @@
  * @property {'auto' | 'dark' | 'light'} [theme] Selected UI theme, or `auto` to follow the system’s
  * color scheme.
  * @property {InternalLocaleCode | 'auto'} [locale] Selected UI locale, e.g. `en-US`, or `auto` to
- * follow the browser’s language settings.
+ * follow the site’s `locale` option, or the browser’s language settings without it.
  * @property {boolean} [useDraftBackup] Whether to use the entry draft backup mechanism.
  * @property {boolean} [closeOnSave] Whether to close the entry editor after saving a draft.
  * @property {boolean} [closeWithEscape] Whether to close the entry editor by pressing the Escape
@@ -174,6 +178,7 @@
  * @property {string} [defaultAssistantService] ID of the AI service the AI Assistant chats with,
  * e.g. `anthropic`. Default: the first one the user has an API key for.
  * @property {string} [defaultAssistantModel] ID of the model the AI Assistant chats with.
+ * @property {boolean} [assistantWebSearch] Whether the AI Assistant can search the web.
  * @property {string} [defaultImageService] ID of the AI service last picked to generate an image,
  * e.g. `openai`.
  * @property {string} [defaultImageModel] ID of the model of that service, e.g.
@@ -774,6 +779,8 @@
  * @property {WorkflowChangedFile[]} files Files the pull request changes as of `headSHA`.
  * @property {boolean} complete Whether `files` lists every changed file. The Git services cap the
  * list, and a pull request over the cap can’t be checked.
+ * @property {string} [mergeBaseSHA] Commit the pull request’s branch and the configured branch have
+ * in common, which the files are compared with. Missing if the service doesn’t tell.
  */
 
 /**
@@ -864,6 +871,16 @@
  */
 
 /**
+ * Commits of a pull request that aren’t on its base branch, as listed by the Git service.
+ * @typedef {object} PullRequestCommitList
+ * @property {string} [headSHA] Head commit of the pull request the list is of, if known.
+ * @property {{ sha: string, authorEmails: string[] }[]} commits Commits, each with the email
+ * addresses of its author, and of the person an app made it for, if it credits one.
+ * @property {boolean} complete Whether every commit on the branch but not on the configured branch
+ * is certainly listed.
+ */
+
+/**
  * Editorial Workflow implementation provided by a backend service.
  * @typedef {object} WorkflowBackendService
  * @property {() => Promise<WorkflowPullRequest[]>} fetchPullRequests Function to fetch all the open
@@ -880,6 +897,8 @@
  * any, is the text of the review.
  * @property {(pullRequest: WorkflowPullRequest) => Promise<void>} withdrawApproval Function to
  * withdraw the signed-in user’s approval of the pull request, if they have given one.
+ * @property {(pullRequest: WorkflowPullRequest) => Promise<PullRequestCommitList>}
+ * fetchPullRequestCommits Function to list the commits of the pull request.
  * @property {(branch: string) => Promise<string | undefined>} fetchBranchHead Function to fetch
  * the commit the workflow branch points at, or `undefined` if the branch is gone. Two editors
  * working on the same entry share its branch, so a save compares this with the head it last
@@ -1129,6 +1148,40 @@
  */
 
 /**
+ * Tool an AI model can call while it answers, which the CMS runs in the browser.
+ * @typedef {object} AiTool
+ * @property {string} name Name, e.g. `web_search`.
+ * @property {string} description What the tool does and when to use it, for the model.
+ * @property {Record<string, any>} parameters JSON schema of the arguments, an object.
+ * @property {number} maxCalls Maximum number of calls while answering a message.
+ * @property {(args: Record<string, any>, options: { signal?: AbortSignal }) => Promise<string>} run
+ * Function to run the tool with the arguments the model has written, which aren’t validated. It
+ * resolves to the result for the model. If it throws, the model is told about the error instead,
+ * unless the request is aborted.
+ */
+
+/**
+ * Result of a web search.
+ * @typedef {object} WebSearchResult
+ * @property {string} url URL of the page, which is always an HTTP(S) one.
+ * @property {string} title Title of the page.
+ * @property {string} description Excerpt from the page, which can be empty.
+ */
+
+/**
+ * Web search service, which finds pages for an AI model.
+ * @typedef {object} WebSearchService
+ * @property {string} serviceId Service ID, also used as the key of the API key in the user
+ * preferences.
+ * @property {string} serviceLabel Service label.
+ * @property {string} apiLabel API label, used in error messages.
+ * @property {string} developerURL URL of the page that provides the API/developer service.
+ * @property {string} apiKeyURL URL of the page that provides an API key.
+ * @property {RegExp} apiKeyPattern API key pattern.
+ * @property {true} apiKeyRequired Whether the service takes an API key.
+ */
+
+/**
  * Options of a request to an AI model.
  * @typedef {object} AiCompletionOptions
  * @property {AiService} service Service.
@@ -1147,6 +1200,10 @@
  * @property {AbortSignal} [signal] Signal to cancel the request.
  * @property {(text: string) => void} [onText] Function called with the text received so far each
  * time more of it comes. If given, the response is streamed, where the service supports it.
+ * @property {AiTool[]} [tools] Tools the model can call. The request is then repeated with their
+ * results until the model has answered, and the text it writes along the way is part of the answer.
+ * @property {number} [maxTokens] Number of output tokens to ask for, instead of the default of
+ * 16,000, if larger. It’s still capped by the model’s `maxOutputTokens` option.
  */
 
 /**
@@ -1760,6 +1817,13 @@
  */
 
 /**
+ * Text held back by the rich text editors in a list item or Object field removed from an entry
+ * draft, in each locale, keyed like {@link RemovedObjectValues}. The key is empty for a list item
+ * that is the rich text itself.
+ * @typedef {Record<InternalLocaleCode, Record<string, string>>} RemovedHeldValues
+ */
+
+/**
  * Item removed from a List field with subfields, which is shown in its place with a button to
  * restore it until the editor is closed.
  * @typedef {object} RemovedListItem
@@ -1768,6 +1832,8 @@
  * it’s shown before, or the item count if it’s shown after every item.
  * @property {Record<InternalLocaleCode, any>} values Item value in each locale it was removed
  * from.
+ * @property {RemovedHeldValues} [heldValues] Text held back in the item, as returned by
+ * `getRemovedHeldValues()`.
  * @property {boolean} expanded Whether the item was expanded.
  * @property {[suffix: string, state: boolean][]} nestedExpanderStates Expander states of the
  * objects and lists nested in the item, as returned by `getNestedExpanderStates()`.
@@ -1801,6 +1867,8 @@
  * option that applies to the entry, if any.
  * @property {boolean} canUseAssistant Whether the AI Assistant panel is offered for the entry
  * draft, as the `editor.assistant` option allows.
+ * @property {boolean} [canSearchWeb] Whether users can have the AI Assistant search the web, as
+ * the `web_search` option of `editor.assistant` allows.
  * @property {string[]} assistantInstructions Instructions for the AI Assistant in the
  * `editor.assistant` option, from those for the whole site to the most specific ones.
  * @property {string} collectionName Collection name, or `_singletons` for a singleton file.
@@ -1831,6 +1899,9 @@
  * object containing all the current field values while editing.
  * @property {LocaleContentMap} extraValues Key is a locale code, value is a flattened object
  * containing field values in rich text editor components.
+ * @property {Record<InternalLocaleCode, Record<FieldKeyPath, string>>} [heldValues] Key is a locale
+ * code, value is an object containing the text of the rich text fields whose last change is held
+ * back, as it would make code run. The change isn’t in `currentValues` or `extraValues`.
  * @property {EntryFileMap} files Files to be uploaded.
  * @property {Record<string, EditableAssetMetadata>} [assetMetadata] Metadata edits made in a File
  * or Image field to the saved assets the entry uses, keyed by asset path, which are saved along
@@ -1920,7 +1991,7 @@
 /**
  * The values of an entry draft that a backup restores, see {@link EntryDraftBackup}.
  * @typedef {Pick<EntryDraftBackup, 'currentLocales' | 'currentSlugs' | 'currentPath' |
- * 'pathPicked' | 'currentValues' | 'files' | 'assetMetadata' | 'prefilled' |
+ * 'pathPicked' | 'currentValues' | 'heldValues' | 'files' | 'assetMetadata' | 'prefilled' |
  * 'templateId'>} EntryDraftValues
  */
 
@@ -1953,6 +2024,9 @@
  * {@link EntryDraft}. Missing if it hasn’t been.
  * @property {LocaleContentMap} currentValues Key is a locale code, value is a flattened object
  * containing all the current field values while editing.
+ * @property {Record<InternalLocaleCode, Record<FieldKeyPath, string>>} [heldValues] Text of the
+ * rich text fields whose last change is held back. See {@link EntryDraft}. Missing from a backup
+ * taken before it was introduced.
  * @property {EntryFileMap} files Files to be uploaded.
  * @property {Record<string, EditableAssetMetadata>} [assetMetadata] Metadata edits made to the
  * saved assets the entry uses, keyed by asset path. Missing from a backup taken before they were
@@ -3223,6 +3297,29 @@
  */
 
 /**
+ * Collected RichText or Markdown field during config parsing. It will be processed later to find
+ * the references made by the editor components in its values.
+ * @typedef {object} CollectedRichTextField
+ * @property {MarkdownField | RichTextField} fieldConfig Field config.
+ * @property {ConfigParserContext} context Field parser context.
+ */
+
+/**
+ * A RichText or Markdown field of a collection whose editor components can reference a given
+ * collection, resolved down to everything needed to locate its values within the entries.
+ * @typedef {object} ResolvedRichTextField
+ * @property {MarkdownField | RichTextField} fieldConfig Field config.
+ * @property {InternalCollection} sourceCollection Collection holding the field.
+ * @property {InternalCollectionFile} [sourceCollectionFile] Collection file holding the field, for
+ * file/singleton collections.
+ * @property {boolean} isIndexFile Whether the field is of the collection’s special index file.
+ * @property {FieldKeyPath} keyPath Key path of the field within an entry’s flattened content. May
+ * contain `*` wildcards when the field is nested in a list.
+ * @property {RegExp} [valuePattern] Pattern matching the concrete key paths a wildcard `keyPath`
+ * expands to. `undefined` when the key path has no wildcard.
+ */
+
+/**
  * A Relation field that points at a given collection, resolved down to everything needed to locate
  * its stored values within the entries holding the field.
  * @typedef {object} ResolvedRelationField
@@ -3307,6 +3404,7 @@
  * @property {Set<string>} warnings Collected warning messages.
  * @property {Set<CollectedMediaField>} mediaFields Collected media fields.
  * @property {Set<CollectedRelationField>} relationFields Collected relation fields.
+ * @property {Set<CollectedRichTextField>} richTextFields Collected RichText and Markdown fields.
  * @property {Set<string>} formatLocales Locale codes DateTime fields write their values in with the
  * `localize_format` option, whose Day.js locales are loaded before the content is.
  */

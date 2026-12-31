@@ -94,6 +94,32 @@ export const mapValuesDeep = (value, getReplacement, isContainer = isObject) => 
 };
 
 /**
+ * Remove `null` and `undefined` from the given value for TOML output, as TOML has no null. An item
+ * of a list, e.g. an empty optional Number field in a simple list, is dropped, as smol-toml throws
+ * on it. An object property is dropped too: smol-toml skips it in a table but writes an invalid
+ * inline table, e.g. for an object in a nested list. A class instance, such as a `TomlDate`, is
+ * left as is.
+ * @param {any} value Value.
+ * @returns {any} Value without `null` and `undefined`. Arrays and plain objects are copied.
+ */
+export const removeNullish = (value) => {
+  if (Array.isArray(value)) {
+    return value.filter((item) => item !== null && item !== undefined).map(removeNullish);
+  }
+
+  // Leave class instances, such as a `TomlDate`, as they are
+  if (isPlainObject(value)) {
+    return Object.fromEntries(
+      Object.entries(value)
+        .filter(([, val]) => val !== null && val !== undefined)
+        .map(([key, val]) => [key, removeNullish(val)]),
+    );
+  }
+
+  return value;
+};
+
+/**
  * Remove {@link STRING_KEY_PREFIX} from the object keys in the given value, recursively.
  * @param {any} value Value unflattened with prefixed key segments.
  * @returns {any} Value with the original keys. Arrays are updated in place, while plain objects are
@@ -247,7 +273,10 @@ const transformSegment = (segment) => prefixStringKey(unescapeKeySegment(segment
  * out of a new parent object. Such segments are prefixed while unflattening, then restored. A key
  * that looks like a list index, e.g. `2024`, is a list index unless the map holds an empty object
  * at the parent key path first, as {@link flattenKeys} adds for an object with such a key.
- * @param {Record<string, any>} map Map of dot-notated keys.
+ *
+ * The library also fills an empty object or array in the map from its children, in place, so it’s
+ * given copies of them. The map can be a snapshot shared by the whole editor.
+ * @param {Record<string, any>} map Map of dot-notated keys, which is left as it is.
  * @returns {Record<string, any>} Unflattened map.
  * @see https://github.com/hughsk/flat/issues/103
  */
@@ -266,13 +295,21 @@ export const unflattenKeys = (map) => {
     );
   }
 
+  const copiedMap = Object.fromEntries(
+    entries.map(([key, value]) => [
+      key,
+      // Any array or plain object left is an empty one
+      Array.isArray(value) ? [] : isPlainObject(value) ? {} : value,
+    ]),
+  );
+
   if (
     !entries.some(([key]) => ESCAPED_KEY_REGEX.test(key) || key.split('.').some(isNumericStringKey))
   ) {
-    return unflatten(map);
+    return unflatten(copiedMap);
   }
 
-  return restoreStringKeys(unflatten(map, { transformKey: transformSegment }));
+  return restoreStringKeys(unflatten(copiedMap, { transformKey: transformSegment }));
 };
 
 /**

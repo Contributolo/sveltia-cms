@@ -1,16 +1,21 @@
 <!--
   @component
-  Edit options menu for an asset on a cloud storage service: Rename, Move and Replace.
+  Edit options menu for an asset on a cloud storage service: Rename, Move and Replace. The
+  file is overwritten on the service right away, which can’t be undone, so replacing it has to be
+  confirmed first.
 -->
 <script>
-  import { FilePicker } from '@sveltia/ui';
+  import { _ } from '@sveltia/i18n';
+  import { ConfirmationDialog, FilePicker } from '@sveltia/ui';
 
   import EditOptionsMenu from '$lib/components/assets/list/edit-options-menu.svelte';
+  import UploadAssetsPreview from '$lib/components/assets/shared/upload-assets-preview.svelte';
   import { renamingExternalAsset, selectedCloudService } from '$lib/services/assets/external';
   import { uploadingExternalAssets } from '$lib/services/assets/external/data';
   import { externalAssetsLocked } from '$lib/services/assets/folders';
   import { canMoveExternalAssets } from '$lib/services/assets/movable';
   import { assetMoveRequest } from '$lib/services/assets/state';
+  import { canMoveInLibrary, canRenameInLibrary } from '$lib/services/config/readonly';
 
   /**
    * @import { Snippet } from 'svelte';
@@ -30,33 +35,49 @@
 
   /** @type {FilePicker | undefined} */
   let replaceFilePicker = $state();
+  let showReplaceDialog = $state(false);
 
   const service = $derived(selectedCloudService.current);
+  /**
+   * Replacement to be confirmed: the file picked and the asset it was picked for. It’s dropped,
+   * along with the dialog, once another service is selected, e.g. with the browser’s back button,
+   * as the file would otherwise be written to that service.
+   * @type {{ file: File, originalAsset: ExternalAsset } | undefined}
+   */
+  let replacement = $derived.by(() => {
+    void service;
+
+    return undefined;
+  });
 
   /**
-   * Replace the asset with the given file.
+   * Ask to confirm replacing the asset with the given file.
    * @param {File} file File.
    */
-  const replaceAsset = (file) => {
+  const confirmReplacing = (file) => {
     /* v8 ignore next 3 -- the picker is only opened for an asset */
     if (asset) {
-      uploadingExternalAssets.current = { files: [file], originalAsset: asset };
+      replacement = { file, originalAsset: asset };
+      showReplaceDialog = true;
     }
   };
 </script>
 
-<!-- The items for operations the service doesn’t support are omitted rather than disabled -->
+<!--
+  The items for operations the service doesn’t support, or turned off with the `asset_library`
+  options, are omitted rather than disabled
+-->
 <EditOptionsMenu
   readOnly={externalAssetsLocked.current}
   canRename={!!asset}
   canReplace={!!asset}
   canMove={!!service && canMoveExternalAssets(service, assets)}
-  onRename={service?.rename
+  onRename={service?.rename && canRenameInLibrary()
     ? () => {
         renamingExternalAsset.current = asset;
       }
     : undefined}
-  onMove={service?.delete
+  onMove={service?.delete && canMoveInLibrary()
     ? () => {
         assetMoveRequest.current = { externalAssets: [...assets], service };
       }
@@ -72,6 +93,35 @@
 <FilePicker
   bind:this={replaceFilePicker}
   onSelect={({ file }) => {
-    replaceAsset(file);
+    confirmReplacing(file);
   }}
 />
+
+{#if replacement}
+  {const { file, originalAsset } = $derived(replacement)}
+  <ConfirmationDialog
+    bind:open={showReplaceDialog}
+    title={_('replace_asset')}
+    okLabel={_('replace')}
+    onOk={() => {
+      uploadingExternalAssets.current = { files: [file], originalAsset };
+    }}
+  >
+    <div role="none" class="replacing">
+      <div role="none">
+        <!-- The path tells it from a file of the same name in another folder -->
+        {_('confirm_replacing_file', { values: { name: originalAsset.description } })}
+      </div>
+      <UploadAssetsPreview files={[file]} removable={false} />
+    </div>
+  </ConfirmationDialog>
+{/if}
+
+<style>
+  .replacing {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    overflow-wrap: anywhere;
+  }
+</style>

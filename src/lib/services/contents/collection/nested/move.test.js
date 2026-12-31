@@ -4,7 +4,10 @@ import { beforeEach, describe, expect, test, vi } from 'vitest';
 
 import { fillTemplate } from '$lib/services/common/template';
 import { getEntriesByCollection } from '$lib/services/contents/collection/entries';
-import { buildNestedMoveChanges } from '$lib/services/contents/collection/nested/move';
+import {
+  buildNestedMoveChanges,
+  planNestedMoves,
+} from '$lib/services/contents/collection/nested/move';
 import { isEntryCollection } from '$lib/services/contents/collection/predicates';
 import { rewriteEntryAssetReferences } from '$lib/services/contents/draft/save/asset-references';
 import {
@@ -874,6 +877,37 @@ describe('buildNestedMoveChanges()', () => {
       expect(savingEntries[0].locales.en.content.translationKey).toBe('company/team/_index');
     });
 
+    test('fills the date tags of the canonical slug from the entry’s own date', async () => {
+      const { fillTemplate: actualFillTemplate } = await vi.importActual(
+        '$lib/services/common/template',
+      );
+
+      vi.mocked(fillTemplate).mockImplementationOnce(actualFillTemplate);
+
+      const child = i18nEntry('2', { en: 'about/team/_index', fr: 'a-propos/equipe/_index' });
+
+      child.locales.en.content.date = '2020-05-05T05:05:05Z';
+      vi.mocked(getEntriesByCollection).mockReturnValue([child]);
+
+      const { savingEntries } = await buildNestedMoveChanges({
+        collection: {
+          ...i18nCollection,
+          _type: 'entry',
+          slug: '{{title | localize}}',
+          fields: [{ name: 'date', widget: 'datetime' }],
+          _i18n: {
+            ...i18nCollection._i18n,
+            canonicalSlug: { key: 'translationKey', value: '{{year}}-{{slug}}' },
+          },
+        },
+        originalEntry: i18nEntry('1', { en: 'about/_index', fr: 'a-propos/_index' }),
+        savingEntry: i18nEntry('1', { en: 'company/_index', fr: 'entreprise/_index' }),
+      });
+
+      expect(savingEntries[0].locales.en.content.translationKey).toMatch(/^2020-/);
+      expect(savingEntries[0].locales.fr.content.translationKey).toMatch(/^2020-/);
+    });
+
     test('leaves the content alone when the slugs are not localized', async () => {
       vi.mocked(getEntriesByCollection).mockReturnValue([
         i18nEntry('2', { en: 'about/team/_index', fr: 'a-propos/equipe/_index' }),
@@ -919,5 +953,33 @@ describe('buildNestedMoveChanges()', () => {
         }),
       ).toEqual({ changes: [], savingEntries: [] });
     });
+  });
+});
+
+describe('planNestedMoves()', () => {
+  test('plans nothing without anything to move', () => {
+    const plan = planNestedMoves({ collection, savingEntry: entry('1', 'guides/_index') });
+
+    expect(plan.descendants).toEqual([]);
+    expect(plan.relocate(entry('2', 'docs/a/_index'))).toBeUndefined();
+  });
+
+  test('gives the entries below and their new locations', () => {
+    vi.mocked(getEntriesByCollection).mockReturnValue([
+      entry('1', 'docs/_index'),
+      entry('2', 'docs/intro/_index'),
+      entry('3', 'other/_index'),
+    ]);
+
+    const { descendants, relocate } = planNestedMoves({
+      collection,
+      originalEntry: entry('1', 'docs/_index'),
+      savingEntry: entry('1', 'guides/_index'),
+    });
+
+    expect(descendants.map(({ id }) => id)).toEqual(['2']);
+    expect(relocate(descendants[0])?.locales.en.path).toBe('content/pages/guides/intro/_index.md');
+    // An entry outside the folder stays
+    expect(relocate(entry('3', 'other/_index'))).toBeUndefined();
   });
 });

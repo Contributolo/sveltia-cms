@@ -245,17 +245,21 @@ export const complete = async ({
   json,
   signal,
   onText,
+  tools,
+  maxTokens: requestedTokens = DEFAULT_MAX_TOKENS,
 }) => {
   const requestMessages = getMessages({ messages: conversation, userMessage, image });
   const apiType = getApiType(service, model);
   const { maxOutputTokens } = model;
+  // The default is only ever raised
+  const wantedTokens = Math.max(DEFAULT_MAX_TOKENS, requestedTokens);
 
   // A request never asks for more than the model can generate. A limit that isn’t positive is
   // ignored, as no answer would fit in it
   const maxTokens =
     typeof maxOutputTokens === 'number' && maxOutputTokens > 0
-      ? Math.min(DEFAULT_MAX_TOKENS, maxOutputTokens)
-      : DEFAULT_MAX_TOKENS;
+      ? Math.min(wantedTokens, maxOutputTokens)
+      : wantedTokens;
 
   if (apiType === 'generate-content') {
     return generateContent({
@@ -269,6 +273,7 @@ export const complete = async ({
       modelOptions: model.modelOptions,
       signal,
       onText,
+      tools,
     });
   }
 
@@ -282,5 +287,6 @@ export const complete = async ({
     extraBody: { ...getReasoningParams({ model, apiType, reasoning }), ...model.modelOptions },
     signal,
     onText,
+    tools,
   });
 };

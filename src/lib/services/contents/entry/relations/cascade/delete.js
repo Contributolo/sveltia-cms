@@ -1,3 +1,4 @@
+import { _ } from '@sveltia/i18n';
 import { unique } from '@sveltia/utils/array';
 
 import { getExistingCompanionFileEntries } from '$lib/services/contents/collection/companions';
@@ -15,7 +16,14 @@ import {
   getRelationKeyPaths,
 } from '$lib/services/contents/entry/relations';
 import { collectCascadeTargets } from '$lib/services/contents/entry/relations/cascade';
+import {
+  collectComponentCascadeTargets,
+  getComponentReferenceFields,
+} from '$lib/services/contents/entry/relations/cascade/components';
 import { getOwnedValues } from '$lib/services/contents/fields/relation/helpers/ownership';
+import { planInstanceUpdate } from '$lib/services/contents/fields/rich-text/instances/update';
+import { getFieldLabel } from '$lib/services/contents/i18n/options';
+import { flattenKeys } from '$lib/services/utils/object';
 import { getPublishedVersion } from '$lib/services/workflow';
 
 /**
@@ -31,8 +39,18 @@ import { getPublishedVersion } from '$lib/services/workflow';
  * InternalCollectionFile,
  * InternalLocaleCode,
  * ResolvedRelationField,
+ * ResolvedRichTextField,
  * } from '$lib/types/private';
  * @import { FieldKeyPath, RelationField } from '$lib/types/public';
+ * @import {
+ * ComponentResultHandler,
+ * } from '$lib/services/contents/entry/relations/cascade/components';
+ * @import {
+ * ComponentReference,
+ * ComponentStep,
+ * } from '$lib/services/contents/entry/relations/component-references';
+ * @import { ReferenceTarget } from '$lib/services/contents/entry/relations/components';
+ * @import { ReferenceUpdate } from '$lib/services/contents/fields/rich-text/instances/update';
  * @import { CascadeContentUpdater } from '$lib/services/contents/entry/relations/cascade';
  */
 
@@ -144,6 +162,8 @@ export const getBlockers = ({ draft, entry, relation, locale, content, fieldKeyP
  * @param {string} [args.fileName] File of the deleted entries.
  * @param {Map<string, CascadeTarget>} args.targets Cascade targets, keyed by entry ID.
  * @param {CascadeDeleteBlocker[]} args.blockers Blockers found so far.
+ * @param {(collectionName: string) => Entry[]} [args.getEntries] Function listing the entries to
+ * look into in a collection, the published ones by default.
  */
 const collectDeleteTargets = ({
   relation,
@@ -153,12 +173,14 @@ const collectDeleteTargets = ({
   fileName,
   targets,
   blockers,
+  getEntries,
 }) => {
   const { fieldConfig, sourceCollection, sourceCollectionFile } = relation;
 
   collectCascadeTargets({
     relation,
     excludeIds: deletedIds,
+    getEntries,
     targets,
     /**
      * Get the values identifying the entries being deleted in the given locale.
@@ -205,6 +227,188 @@ const collectDeleteTargets = ({
 };
 
 /**
+ * Get the key path of the field a reference is in, within its component.
+ * @param {ComponentReference} reference Reference.
+ * @returns {FieldKeyPath} Key path of the field itself rather than an item within it, which is what
+ * the validator looks at.
+ */
+const getFieldKeyPath = ({ relationKeyPath, relationFieldConfig }) =>
+  relationFieldConfig.multiple
+    ? relationKeyPath.replace(ITEM_INDEX_SUFFIX_REGEX, '')
+    : relationKeyPath;
+
+/**
+ * Describe the fields of an editor component that would be left invalid without their references,
+ * or whose references can’t be removed.
+ * @param {object} args Arguments.
+ * @param {any} args.draft Synthetic draft for the entry holding the component.
+ * @param {Entry} args.entry Entry holding the component, as stored.
+ * @param {InternalCollection} args.collection Collection of that entry.
+ * @param {InternalCollectionFile} [args.collectionFile] Collection file of that entry.
+ * @param {InternalLocaleCode} args.locale Locale of the content.
+ * @param {ComponentReference[]} args.references All the references the content had.
+ * @param {ReferenceUpdate[]} args.updates References being removed.
+ * @param {ReferenceUpdate[]} args.failures Those that can’t be removed.
+ * @returns {CascadeDeleteBlocker[]} Blockers.
+ */
+const getComponentBlockers = ({
+  draft,
+  entry,
+  collection,
+  collectionFile,
+  locale,
+  references,
+  updates,
+  failures,
+}) => {
+  /**
+   * Get the identity of the instance a reference is in, among those in the same value. Instances in
+   * different RichText fields of a component can be at the same position.
+   * @param {ComponentReference} reference Reference.
+   * @returns {string} Identity.
+   */
+  const getInstanceId = ({ steps }) =>
+    steps
+      .map(
+        ({ instance, position, propKeyPath = '' }) =>
+          `${propKeyPath}:${instance?.index ?? position}`,
+      )
+      .join('/');
+
+  return [...Map.groupBy(updates, ({ reference }) => reference.keyPath)].flatMap(
+    ([keyPath, group]) => {
+      // Numbered in the order they appear, so the same instance in another locale has the same one
+      const ids = [...new Set(references.filter((r) => r.keyPath === keyPath).map(getInstanceId))];
+
+      return [...Map.groupBy(group, ({ reference }) => getInstanceId(reference))].flatMap(
+        ([instanceId, instanceUpdates]) => {
+          const [{ reference }] = instanceUpdates;
+          const { def, props } = /** @type {ComponentStep} */ (reference.steps.at(-1));
+          const content = flattenKeys(planInstanceUpdate(props, instanceUpdates).props);
+          const rootFieldLabel = getFieldLabel({ config: reference.fieldConfig });
+
+          /** @type {Map<FieldKeyPath, RelationField>} */
+          const fields = new Map(
+            instanceUpdates.map(({ reference: r }) => [getFieldKeyPath(r), r.relationFieldConfig]),
+          );
+
+          /**
+           * Name the field of a component.
+           * @param {any} fieldConfig Field configuration.
+           * @param {FieldKeyPath} relationKeyPath Key path within the component.
+           * @returns {{ fieldLabel: string, keyPath: string }} Label and unique key path.
+           */
+          const describe = (fieldConfig, relationKeyPath) => ({
+            fieldLabel: [rootFieldLabel, def.label, getFieldLabel({ config: fieldConfig })].join(
+              ' › ',
+            ),
+            keyPath: `${keyPath}:${ids.indexOf(instanceId)}:${relationKeyPath}`,
+          });
+
+          const args = {
+            // The conditions and groups of the component’s fields, rather than the entry’s
+            draft: { ...draft, fields: def.fields },
+            entry,
+            collection,
+            collectionFile,
+            locale,
+            content,
+            componentName: def.id,
+            describe,
+          };
+
+          const failedPaths = new Set(
+            instanceUpdates
+              .filter((update) => failures.includes(update))
+              .map(({ reference: r }) => getFieldKeyPath(r)),
+          );
+
+          return [
+            ...getFieldBlockers({ ...args, fields }),
+            ...getFieldBlockers({
+              ...args,
+              fields: new Map([...fields].filter(([path]) => failedPaths.has(path))),
+              message: _('cannot_update_component_reference'),
+            }),
+          ];
+        },
+      );
+    },
+  );
+};
+
+/**
+ * Like {@link collectDeleteTargets}, for the references made by the Relation fields of editor
+ * components.
+ * @param {object} args Arguments.
+ * @param {InternalCollection} args.collection Collection of the deleted entries.
+ * @param {ReferenceTarget} args.target Target.
+ * @param {Entry[]} args.entries Entries being deleted.
+ * @param {Set<string>} args.deletedIds IDs of the entries being deleted.
+ * @param {Map<string, CascadeTarget>} args.targets Cascade targets, keyed by entry ID.
+ * @param {CascadeDeleteBlocker[]} args.blockers Blockers found so far.
+ * @param {(collectionName: string) => Entry[]} [args.getEntries] Function listing the entries to
+ * look into in a collection, the published ones by default.
+ */
+const collectComponentDeleteTargets = ({
+  collection,
+  target,
+  entries,
+  deletedIds,
+  targets,
+  blockers,
+  getEntries,
+}) => {
+  collectComponentCascadeTargets({
+    groups: getComponentReferenceFields(target),
+    target,
+    collection,
+    /**
+     * List the values of the deleted entries, which are to be removed.
+     * @param {RelationField} fieldConfig Relation field configuration of a component.
+     * @param {InternalLocaleCode} locale Locale of the entries holding the field.
+     * @returns {[any, object][]} Values and changes.
+     */
+    getChanges: (fieldConfig, locale) =>
+      [...getDeletedValues({ ...target, fieldConfig, entries, locale })].map((value) => [
+        value,
+        {},
+      ]),
+    excludeIds: deletedIds,
+    getEntries,
+    targets,
+    /**
+     * Get the function that notes what stands in the way of removing the references from an entry.
+     * @param {object} source Source.
+     * @param {Entry} source.sourceEntry Entry holding the component.
+     * @param {ResolvedRichTextField[]} source.fields Fields of its collection.
+     * @returns {ComponentResultHandler} Handler.
+     */
+    getResultHandler: ({ sourceEntry, fields }) => {
+      const [{ sourceCollection, sourceCollectionFile }] = fields;
+
+      const draft = createSyntheticDraft({
+        collection: sourceCollection,
+        collectionFile: sourceCollectionFile,
+        isIndexFile: isCollectionIndexFile(sourceCollection, sourceEntry),
+      });
+
+      return (result) => {
+        blockers.push(
+          ...getComponentBlockers({
+            draft,
+            entry: sourceEntry,
+            collection: sourceCollection,
+            collectionFile: sourceCollectionFile,
+            ...result,
+          }),
+        );
+      };
+    },
+  });
+};
+
+/**
  * Get every version of the entries being deleted that a reference can point at. Under Editorial
  * Workflow, an entry being edited in a pull request may have been renamed there, or had the field
  * its `value_field` points at edited, while the published entries still reference it as it stands
@@ -245,9 +449,19 @@ export const EMPTY_CASCADE_DELETE_PLAN = { targets: [], blockers: [] };
  * @param {InternalCollectionFile} [args.collectionFile] Collection file of the entries being
  * deleted.
  * @param {Entry[]} args.entries Entries being deleted.
+ * @param {boolean} [args.components] Whether to remove the references made by editor components.
+ * `false` reproduces the files earlier versions of the CMS wrote.
+ * @param {(collectionName: string) => Entry[]} [args.getEntries] Function listing the entries to
+ * look into in a collection, the published ones by default.
  * @returns {CascadeDeletePlan} Plan.
  */
-export const planCascadeDelete = ({ collection, collectionFile, entries }) => {
+export const planCascadeDelete = ({
+  collection,
+  collectionFile,
+  entries,
+  components = true,
+  getEntries,
+}) => {
   /** @type {Map<string, CascadeTarget>} */
   const targets = new Map();
   /** @type {CascadeDeleteBlocker[]} */
@@ -263,10 +477,9 @@ export const planCascadeDelete = ({ collection, collectionFile, entries }) => {
       ),
     );
 
-    getReferencingRelationFields({
-      collectionName: collection.name,
-      fileName: collectionFile?.name,
-    }).forEach((relation) => {
+    const target = { collectionName: collection.name, fileName: collectionFile?.name };
+
+    getReferencingRelationFields(target).forEach((relation) => {
       collectDeleteTargets({
         relation,
         entries: versions,
@@ -275,8 +488,21 @@ export const planCascadeDelete = ({ collection, collectionFile, entries }) => {
         fileName: collectionFile?.name,
         targets,
         blockers,
+        getEntries,
       });
     });
+
+    if (components) {
+      collectComponentDeleteTargets({
+        collection,
+        target,
+        entries: versions,
+        deletedIds,
+        targets,
+        blockers,
+        getEntries,
+      });
+    }
   }
 
   return { targets: [...targets.values()], blockers: dedupeBlockers(blockers) };

@@ -1,6 +1,5 @@
 import equal from 'fast-deep-equal';
 
-import { fillTemplate } from '$lib/services/common/template';
 import { getEntriesByCollection } from '$lib/services/contents/collection/entries';
 import { isCollectionIndexFile } from '$lib/services/contents/collection/entries/index-file';
 import {
@@ -14,10 +13,15 @@ import {
   buildEntryFileChanges,
   resolveCacheDB,
 } from '$lib/services/contents/draft/save/file-changes';
+import {
+  fillCanonicalSlug,
+  getContentDateTimeParts,
+} from '$lib/services/contents/entry/canonical-slug';
 import { createSyntheticDraft } from '$lib/services/contents/entry/changes';
 import { mapEntryContent } from '$lib/services/contents/entry/locales';
 import { recordSitePaths } from '$lib/services/contents/entry/path-records';
 import { getEntryLocaleFile } from '$lib/services/contents/entry/paths';
+import { collectRenameTargets } from '$lib/services/contents/entry/relations/cascade/update';
 import { resolveFileConfig } from '$lib/services/contents/file/config';
 import { getBaseName } from '$lib/services/utils/file';
 
@@ -26,6 +30,8 @@ import { getBaseName } from '$lib/services/utils/file';
  * @import {
  * Entry,
  * FileChange,
+ * FileState,
+ * FlattenedEntryContent,
  * InternalCollection,
  * InternalEntryCollection,
  * InternalLocaleCode,
@@ -130,7 +136,7 @@ const moveEntry = ({ entry, dirMove, localeDirMoves }) => {
  * then not maintained by the CMS.
  * @see https://github.com/sveltia/sveltia-cms/issues/962
  */
-const updateCanonicalSlug = ({ collection, entry }) => {
+export const updateCanonicalSlug = ({ collection, entry }) => {
   if (!hasLocalizedSlugs(collection)) {
     return entry;
   }
@@ -143,16 +149,29 @@ const updateCanonicalSlug = ({ collection, entry }) => {
   } = collection;
 
   const { subPath, locales } = entry;
+  const defaultContent = locales[defaultLocale]?.content ?? {};
+  const { fields } = /** @type {InternalEntryCollection} */ (collection);
 
-  const canonicalSlug =
-    template === '{{slug}}'
-      ? subPath
-      : fillTemplate(template, {
-          collection: /** @type {InternalEntryCollection} */ (collection),
-          locale: defaultLocale,
-          content: locales[defaultLocale]?.content ?? {},
-          currentSlug: subPath,
-        });
+  const canonicalSlug = fillCanonicalSlug({
+    template,
+    slug: subPath,
+    options: {
+      collection: /** @type {InternalEntryCollection} */ (collection),
+      locale: defaultLocale,
+      content: defaultContent,
+      // As on save, the date/time tags are filled from the entry’s own date
+      dateTimeParts: getContentDateTimeParts({
+        fields,
+        /**
+         * Get the content of the default locale.
+         * @returns {FlattenedEntryContent} Content.
+         */
+        getContent: () => defaultContent,
+        locale: defaultLocale,
+      }),
+      isIndexFile: isCollectionIndexFile(collection, entry),
+    },
+  });
 
   // Copy the content, which is shared with the entry in the store
   return mapEntryContent(entry, ({ localizedEntry: { content } }) => ({
@@ -169,11 +188,21 @@ const updateCanonicalSlug = ({ collection, entry }) => {
  * @param {Entry} args.movedEntry Same entry with its new paths.
  * @param {any} args.draft Synthetic draft used for serialization.
  * @param {IndexedDB} [args.cacheDB] File cache database, when available.
+ * @param {boolean} [args.dryRun] Whether the changes are only looked at.
+ * @param {Map<string, FileState>} [args.fileStates] See {@link buildEntryFileChanges}.
  * @returns {Promise<FileChange[]>} Changes, one per file the entry occupies: a `move` for a file
  * that goes elsewhere, or an `update` for one that stays put but has its canonical slug refreshed.
  * @see https://github.com/sveltia/sveltia-cms/issues/984
  */
-const buildMoveChanges = async ({ collection, originalEntry, movedEntry, draft, cacheDB }) => {
+const buildMoveChanges = async ({
+  collection,
+  originalEntry,
+  movedEntry,
+  draft,
+  cacheDB,
+  dryRun,
+  fileStates,
+}) => {
   const { defaultLocale } = collection._i18n;
 
   return buildEntryFileChanges({
@@ -182,6 +211,8 @@ const buildMoveChanges = async ({ collection, originalEntry, movedEntry, draft, 
     _file: resolveFileConfig({ collection, isIndexFile: draft.isIndexFile }),
     entry: movedEntry,
     cacheDB,
+    dryRun,
+    fileStates,
     /**
      * Plan the change to a file of the entry.
      * @param {InternalLocaleCode} [locale] Locale of the file, or `undefined` for the single file.
@@ -231,42 +262,48 @@ const buildMoveChanges = async ({ collection, originalEntry, movedEntry, draft, 
 };
 
 /**
- * Build the file changes that move the whole subtree of a nested entry along with the
- * entry itself. In the `subfolders` mode, an entry stored as the index file owns the folder it’s
- * stored in, so relocating it with the path editor has to take everything below that folder with
- * it, or the descendants would be orphaned in a folder that no longer has an entry of its own.
+ * Entries below a nested entry being moved, and how they move along with it.
+ * @typedef {object} NestedMovePlan
+ * @property {Entry[]} descendants Entries below the moved one, as stored. Empty if there’s nothing
+ * to move.
+ * @property {(entry: Entry) => Entry | undefined} relocate Function giving a version of one of the
+ * entries its new location. It returns `undefined` if none of its files moves.
+ */
+
+/**
+ * Find the entries that move along with a nested entry, and where they go. See
+ * {@link buildNestedMoveChanges}.
  * @param {object} args Arguments.
  * @param {InternalCollection} args.collection Collection of the moved entry.
- * @param {Entry} [args.originalEntry] Moved entry as it was before the save. `undefined` for a new
- * entry, which has nothing below it yet.
+ * @param {Entry} [args.originalEntry] Moved entry as it was before the save.
  * @param {Entry} args.savingEntry Moved entry being saved.
- * @param {SavingEntryUpdater} [args.updateEntry] Function to make other changes to an entry below
- * the moved one that belong to the same commit.
- * @param {IndexedDB} [args.cacheDB] Pre-opened file-cache database to reuse.
- * @param {boolean} [args.recordRedirects] Whether to record the previous paths of the moved entries
- * on the live site in their `aliases`. `false` reproduces the files earlier versions of the CMS
- * wrote.
- * @returns {Promise<{ changes: FileChange[], savingEntries: Entry[] }>} Collected changes and the
- * entries to be saved.
- * @see https://decapcms.org/docs/collection-nested/
+ * @param {(collectionName: string) => Entry[]} [args.getEntries] Function listing the entries to
+ * look into in the collection, the published ones by default.
+ * @returns {NestedMovePlan} Plan.
  */
-export const buildNestedMoveChanges = async ({
+export const planNestedMoves = ({
   collection,
   originalEntry,
   savingEntry,
-  updateEntry = async (entry) => entry,
-  cacheDB,
-  recordRedirects = true,
+  getEntries = getEntriesByCollection,
 }) => {
-  /** @type {{ changes: FileChange[], savingEntries: Entry[] }} */
-  const noChanges = { changes: [], savingEntries: [] };
+  /** @type {NestedMovePlan} */
+  const noMoves = {
+    descendants: [],
+    /**
+     * Move nothing.
+     * @returns {undefined} Nothing.
+     */
+    relocate: () => undefined,
+  };
+
   const indexFileName = getSharedEntryFileName(collection);
 
   // An entry only owns its folder when it’s stored as the index file that names every entry in the
   // `subfolders` mode. Otherwise it’s a regular file sharing the folder with its siblings and with
   // whatever is below, none of which moves with it
   if (!originalEntry || !indexFileName || getBaseName(originalEntry.subPath) !== indexFileName) {
-    return noChanges;
+    return noMoves;
   }
 
   const oldDirPath = getEntryDirPath(originalEntry.subPath);
@@ -274,15 +311,15 @@ export const buildNestedMoveChanges = async ({
 
   // A folder can’t be moved into itself; the path editor rejects that before the save
   if (!oldDirPath || isDescendantPath(oldDirPath, newDirPath)) {
-    return noChanges;
+    return noMoves;
   }
 
-  const descendants = getEntriesByCollection(collection.name).filter(
+  const descendants = getEntries(collection.name).filter(
     (entry) => entry.id !== originalEntry.id && isDescendantPath(oldDirPath, entry.subPath),
   );
 
   if (!descendants.length) {
-    return noChanges;
+    return noMoves;
   }
 
   const {
@@ -305,15 +342,86 @@ export const buildNestedMoveChanges = async ({
     ]),
   );
 
+  return {
+    descendants,
+    /**
+     * Give an entry its new location.
+     * @param {Entry} entry Entry.
+     * @returns {Entry | undefined} Moved entry.
+     */
+    relocate: (entry) => {
+      const movedEntry = moveEntry({ entry, dirMove, localeDirMoves });
+
+      return movedEntry ? updateCanonicalSlug({ collection, entry: movedEntry }) : undefined;
+    },
+  };
+};
+
+/**
+ * Build the file changes that move the whole subtree of a nested entry along with the
+ * entry itself. In the `subfolders` mode, an entry stored as the index file owns the folder it’s
+ * stored in, so relocating it with the path editor has to take everything below that folder with
+ * it, or the descendants would be orphaned in a folder that no longer has an entry of its own.
+ * @param {object} args Arguments.
+ * @param {InternalCollection} args.collection Collection of the moved entry.
+ * @param {Entry} [args.originalEntry] Moved entry as it was before the save. `undefined` for a new
+ * entry, which has nothing below it yet.
+ * @param {Entry} args.savingEntry Moved entry being saved.
+ * @param {SavingEntryUpdater} [args.updateEntry] Function to make other changes to an entry below
+ * the moved one that belong to the same commit.
+ * @param {Entry[]} [args.updatedEntries] Entries with the references to the renamed entry already
+ * updated, and `updateEntry` already applied, as returned by `buildCascadeChanges()`. An entry
+ * below the moved one is moved from that version rather than the stored one, so its move holds the
+ * new references; the caller has to leave out the cascade’s own change to it. Without the option,
+ * the references are worked out here, e.g. to reproduce the files of a save.
+ * @param {IndexedDB} [args.cacheDB] Pre-opened file-cache database to reuse.
+ * @param {boolean} [args.recordRedirects] Whether to record the previous paths of the moved entries
+ * on the live site in their `aliases`. `false` reproduces the files earlier versions of the CMS
+ * wrote.
+ * @param {boolean} [args.dryRun] Whether the changes are only looked at, so nothing remembered
+ * about the files is changed.
+ * @param {(collectionName: string) => Entry[]} [args.getEntries] See {@link planNestedMoves}.
+ * @param {Map<string, FileState>} [args.fileStates] See {@link buildEntryFileChanges}.
+ * @returns {Promise<{ changes: FileChange[], savingEntries: Entry[] }>} Collected changes and the
+ * entries to be saved.
+ * @see https://decapcms.org/docs/collection-nested/
+ */
+export const buildNestedMoveChanges = async ({
+  collection,
+  originalEntry,
+  savingEntry,
+  updateEntry = async (entry) => entry,
+  updatedEntries,
+  cacheDB,
+  recordRedirects = true,
+  dryRun,
+  getEntries,
+  fileStates,
+}) => {
+  /** @type {{ changes: FileChange[], savingEntries: Entry[] }} */
+  const noChanges = { changes: [], savingEntries: [] };
+  const moveArgs = { collection, originalEntry, savingEntry, getEntries };
+  const { descendants, relocate } = planNestedMoves(moveArgs);
+
+  if (!descendants.length) {
+    return noChanges;
+  }
+
+  // The entries below referring to the renamed one are moved with the references updated
+  const updated = new Map(updatedEntries?.map((entry) => [entry.id, entry]));
+
+  const referencing = new Map(
+    updatedEntries ? [] : collectRenameTargets(moveArgs).map(({ entry }) => [entry.id, entry]),
+  );
+
   const movedEntries = (
     await Promise.all(
       descendants.map(async (entry) => {
-        const movedEntry = moveEntry({
+        const movedEntry = relocate(
           // Before the move, as a relative path to an asset depends on where the entry is
-          entry: await updateEntry(entry, collection),
-          dirMove,
-          localeDirMoves,
-        });
+          updated.get(entry.id) ??
+            (await updateEntry(referencing.get(entry.id) ?? entry, collection)),
+        );
 
         if (!movedEntry) {
           return [];
@@ -326,7 +434,7 @@ export const buildNestedMoveChanges = async ({
         const rewrittenEntry = await rewriteEntryAssetReferences({
           collection,
           originalEntry: entry,
-          savingEntry: updateCanonicalSlug({ collection, entry: movedEntry }),
+          savingEntry: movedEntry,
         });
 
         return [
@@ -355,7 +463,15 @@ export const buildNestedMoveChanges = async ({
 
   const perEntryChanges = await Promise.all(
     movedEntries.map(({ originalEntry: source, movedEntry }) =>
-      buildMoveChanges({ collection, originalEntry: source, movedEntry, draft, cacheDB: db }),
+      buildMoveChanges({
+        collection,
+        originalEntry: source,
+        movedEntry,
+        draft,
+        cacheDB: db,
+        dryRun,
+        fileStates,
+      }),
     ),
   );
 

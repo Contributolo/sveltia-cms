@@ -5,7 +5,9 @@ import { getOrphanedCompanionEntries } from '$lib/services/contents/collection/c
 import { getEntriesInCollectionFolder } from '$lib/services/contents/collection/entries';
 import { getIndexFile } from '$lib/services/contents/collection/entries/index-file';
 import {
+  getEntryDirPath,
   getSharedEntryFileName,
+  hasNestedFileEntries,
   stripIndexFileName,
   usesCustomEntryPath,
 } from '$lib/services/contents/collection/nested';
@@ -16,10 +18,15 @@ import {
   hasLocalizedSlugs,
   SLUG_EDITOR_TAG,
 } from '$lib/services/contents/collection/slug';
-import { getVisibleValues } from '$lib/services/contents/draft/conditions';
-import { extractDateTime } from '$lib/services/contents/entry';
-import { isDateTimeField } from '$lib/services/contents/entry/date-time';
+import { getVisibleValues, getVisibleValueSnapshot } from '$lib/services/contents/draft/conditions';
+import { getValueMapVersion } from '$lib/services/contents/draft/create/versioned-map.svelte';
+import {
+  fillCanonicalSlug,
+  getContentDateTimeParts,
+} from '$lib/services/contents/entry/canonical-slug';
+import { getFileSubPath } from '$lib/services/contents/entry/paths';
 import { getSlugKey } from '$lib/services/contents/entry/slug-key';
+import { hasAnyCondition } from '$lib/services/contents/fields/condition-shape';
 import { getOrCreate } from '$lib/services/utils/cache';
 import { getBaseName } from '$lib/services/utils/file';
 import { isNumeric } from '$lib/services/utils/number';
@@ -27,14 +34,17 @@ import { getPullRequestEntries } from '$lib/services/workflow';
 
 /**
  * @import {
+ * Entry,
  * EntryDraft,
  * EntryFileMap,
  * EntrySlugVariants,
  * FillTemplateOptions,
  * FlattenedEntryContent,
+ * InternalCollection,
  * InternalEntryCollection,
  * InternalLocaleCode,
  * LocaleSlugMap,
+ * LocalizedEntry,
  * PendingEntry,
  * } from '$lib/types/private';
  */
@@ -94,14 +104,76 @@ export const getChosenDirPath = ({ collection, currentPath }, locale) =>
   });
 
 /**
- * Get the folder where an entry’s slug is filed as a bare name, as chosen with the path editor of a
- * collection with nested entries, when the entry’s file is named after its slug. That’s the case
- * for a new entry, and for a locale just enabled for an existing entry. The slug of an entry in
- * such a collection is otherwise its sub path, e.g. `docs/intro`, so a new slug has to be unique
- * among the entries in that folder rather than compared with the sub paths of every entry. Where
- * every entry shares one file name, the entry gets a folder of its own, which is checked with the
- * path instead. In another locale, that’s the localized counterpart of the folder; see
- * {@link getChosenDirPath}.
+ * Check whether the draft is of an existing entry stored as a regular file in a collection with
+ * nested entries. Its slug is its sub path, e.g. `docs/intro`, of which only the last segment, the
+ * file name, can be edited as a slug. The folder is chosen with the path editor.
+ * @param {EntryDraft} draft Entry draft.
+ * @returns {boolean} Result.
+ */
+export const isExistingNestedFile = ({ collection, isNew, isIndexFile }) =>
+  !isNew && !isIndexFile && hasNestedFileEntries(collection);
+
+/**
+ * Get the part of a slug that can be edited: the file name for an existing entry stored as a
+ * regular file in a collection with nested entries, or else the slug as is.
+ * @param {EntryDraft} draft Entry draft.
+ * @param {string} slug Slug in the draft.
+ * @returns {string} Editable part of the slug.
+ */
+export const getEditableSlug = (draft, slug) =>
+  isExistingNestedFile(draft) ? getBaseName(slug) : slug;
+
+/**
+ * Get the sub path of an entry’s file in a locale, in a collection with nested entries. That’s
+ * usually the slug as well, but the slug is only the file name where the collection’s `path` option
+ * has more segments, e.g. `{{year}}/{{slug}}`, so the sub path is taken from the file path.
+ * @param {InternalCollection} collection Collection.
+ * @param {LocalizedEntry} localizedEntry Entry in the locale.
+ * @returns {string} Sub path.
+ */
+export const getLocalizedSubPath = (collection, { path, slug }) =>
+  getFileSubPath({
+    collection: /** @type {InternalEntryCollection} */ (collection),
+    path,
+    fallback: slug,
+  });
+
+/**
+ * Get the folder the file of an existing entry goes to in the given locale, in a collection with
+ * nested entries where each entry is a regular file. Unless another folder is chosen with the path
+ * editor, the file stays in the folder it’s in, even if that’s not the localized counterpart of the
+ * default locale’s folder. A locale without a file yet goes to that counterpart.
+ * @param {EntryDraft} draft Entry draft.
+ * @param {InternalLocaleCode} [locale] Locale. Default: the default locale.
+ * @returns {string} Folder path without leading and trailing slashes. An empty string for the
+ * collection folder.
+ */
+const getExistingFileDirPath = (draft, locale = draft.collection._i18n.defaultLocale) => {
+  const { collection, originalPath, currentPath } = draft;
+
+  // Both are blank without the path editor
+  if (stripSlashes(originalPath ?? '') !== stripSlashes(currentPath ?? '')) {
+    return getChosenDirPath(draft, locale);
+  }
+
+  const { subPath, locales } = /** @type {Entry} */ (draft.originalEntry);
+  // A partial entry, without the locales, can stand in for the original
+  const localizedEntry = locales?.[locale];
+
+  return localizedEntry
+    ? getEntryDirPath(getLocalizedSubPath(collection, localizedEntry))
+    : localizeDirPath({ collection, dirPath: getEntryDirPath(subPath), locale });
+};
+
+/**
+ * Get the folder where an entry’s slug is filed as a bare name, in a collection with nested entries
+ * where the entry’s file is named after its slug. For a new entry, that’s the folder chosen with
+ * the path editor; an existing entry stays in its folder unless another one is chosen. The slug of
+ * an entry in such a collection is otherwise its sub path, e.g. `docs/intro`, so a new or edited
+ * name has to be unique among the entries in that folder rather than compared with the sub paths of
+ * every entry. Where every entry shares one file name, the entry gets a folder of its own, which is
+ * checked with the path instead. In another locale, that’s the localized counterpart of the folder;
+ * see {@link getChosenDirPath}.
  * @param {EntryDraft} draft Entry draft.
  * @param {InternalLocaleCode} [locale] Locale to get the folder in. Default: the default locale.
  * @returns {string | undefined} Folder path without leading and trailing slashes, or `undefined`
@@ -110,6 +182,10 @@ export const getChosenDirPath = ({ collection, currentPath }, locale) =>
  * @see https://github.com/sveltia/sveltia-cms/issues/962
  */
 export const getSlugDirPath = (draft, locale) => {
+  if (isExistingNestedFile(draft)) {
+    return getExistingFileDirPath(draft, locale);
+  }
+
   const { collection, isNew, originalLocales } = draft;
   const isNewInLocale = isNew || (!!locale && !originalLocales?.[locale]);
 
@@ -121,10 +197,17 @@ export const getSlugDirPath = (draft, locale) => {
 };
 
 /**
- * Names of the DateTime field that holds an entry’s date, as inferred by Decap CMS.
- * @type {string[]}
+ * Get the values of a locale that fill a slug, without those of hidden fields. With a `condition`
+ * option, working them out means going through all the values, so the shared result for the value
+ * map’s current version is used. A draft without a live value map has no version to share by.
+ * @param {EntryDraft} draft Entry draft.
+ * @param {InternalLocaleCode} locale Locale.
+ * @returns {FlattenedEntryContent} Values, which mustn’t be changed.
  */
-export const ENTRY_DATE_FIELD_NAMES = ['date', 'publishDate', 'publish_date'];
+const getSlugValues = (draft, locale) =>
+  hasAnyCondition(draft.fields) && getValueMapVersion(draft.currentValues[locale]) !== undefined
+    ? getVisibleValueSnapshot(draft, locale)
+    : getVisibleValues(draft, locale);
 
 /**
  * Get the date/time parts that fill the date/time tags, e.g. `{{year}}`, in a new entry’s slug and
@@ -134,32 +217,27 @@ export const ENTRY_DATE_FIELD_NAMES = ['date', 'publishDate', 'publish_date'];
  * zone with the `timezone` slug option set to `local`, while a date-only value is read as written.
  * As the slug is only filled for a new entry, changing the date later doesn’t rename the file.
  * @param {EntryDraft} draft Entry draft.
+ * @param {FlattenedEntryContent} [values] Values of the default locale, if already worked out.
  * @returns {Record<string, string> | undefined} Date/time parts, or `undefined` if the collection
  * has no such field or it’s empty, in which case the time of the save is used.
  * @see https://github.com/decaporg/decap-website/pull/183
  */
-export const getEntryDateTimeParts = (draft) => {
+export const getEntryDateTimeParts = (draft, values) => {
   const { collection, collectionFile } = draft;
 
   const {
-    fields = [],
+    fields,
     _i18n: { defaultLocale },
   } = collectionFile ?? /** @type {InternalEntryCollection} */ (collection);
 
-  const dateFieldName = fields.find(
-    (field) => isDateTimeField(field) && ENTRY_DATE_FIELD_NAMES.includes(field.name),
-  )?.name;
-
-  if (!dateFieldName) {
-    return undefined;
-  }
-
-  return extractDateTime({
-    dateFieldName,
+  return getContentDateTimeParts({
     fields,
-    content: getVisibleValues(draft, defaultLocale) ?? {},
+    /**
+     * Get the values going to be saved. A draft without a date field may not have any.
+     * @returns {FlattenedEntryContent | undefined} Values.
+     */
+    getContent: () => values ?? getSlugValues(draft, defaultLocale),
     locale: defaultLocale,
-    inSlugTimeZone: true,
   });
 };
 
@@ -184,15 +262,17 @@ export const getFillSlugOptions = ({ draft }) => {
     _i18n: { defaultLocale },
   } = collectionFile ?? collection;
 
+  const values = getSlugValues(draft, defaultLocale);
+
   return {
     collection: /** @type {InternalEntryCollection} */ (collection),
     content: {
-      ...resolveBlobURLs(getVisibleValues(draft, defaultLocale), files),
+      ...resolveBlobURLs(values, files),
       // Slug candidate for the default locale
       _slug: getCurrentSlug(draft, defaultLocale),
     },
     locale: defaultLocale,
-    dateTimeParts: getEntryDateTimeParts(draft),
+    dateTimeParts: getEntryDateTimeParts(draft, values),
     isIndexFile,
     randomValues: getRandomValues(draft),
   };
@@ -310,6 +390,8 @@ export const getNextSlugNumber = ({ draft, pendingEntries = draft.pendingEntries
  * @param {string} args.defaultLocaleSlug Default locale’s entry slug, which a numbered slug shares.
  * @param {boolean} [args.templateOnly] See {@link getSlugTemplate}.
  * @param {Map<InternalLocaleCode, string>} [args.numberedSlugs] See {@link getSlugs}.
+ * @param {FillTemplateOptions} [args.fillSlugOptions] Result of {@link getFillSlugOptions}, if
+ * already worked out.
  * @returns {string} Localized slug.
  */
 export const getLocalizedSlug = ({
@@ -319,6 +401,7 @@ export const getLocalizedSlug = ({
   defaultLocaleSlug,
   templateOnly = false,
   numberedSlugs = undefined,
+  fillSlugOptions = undefined,
 }) => {
   const { isNew, originalLocales, files } = draft;
   const _slug = getCurrentSlug(draft, locale);
@@ -334,9 +417,9 @@ export const getLocalizedSlug = ({
       return getBaseName(defaultLocaleSlug);
     }
 
-    const visibleValues = getVisibleValues(draft, locale);
+    const visibleValues = getSlugValues(draft, locale);
     // The entry’s date and random values are shared by every locale
-    const options = getFillSlugOptions({ draft });
+    const options = fillSlugOptions ?? getFillSlugOptions({ draft });
 
     return fillTemplate(getSlugTemplate({ draft, locale, templateOnly }), {
       ...options,
@@ -372,6 +455,7 @@ export const getLocalizedSlug = ({
  * @param {string} args.defaultLocaleSlug Default locale’s entry slug.
  * @param {boolean} [args.templateOnly] See {@link getSlugTemplate}.
  * @param {Map<InternalLocaleCode, string>} [args.numberedSlugs] See {@link getSlugs}.
+ * @param {FillTemplateOptions} [args.fillSlugOptions] See {@link getLocalizedSlug}.
  * @returns {LocaleSlugMap | undefined} Localized slug map.
  */
 export const getLocalizedSlugs = ({
@@ -379,6 +463,7 @@ export const getLocalizedSlugs = ({
   defaultLocaleSlug,
   templateOnly = false,
   numberedSlugs = undefined,
+  fillSlugOptions = undefined,
 }) => {
   const { collection, collectionFile, currentLocales } = draft;
 
@@ -410,6 +495,7 @@ export const getLocalizedSlugs = ({
               defaultLocaleSlug,
               templateOnly,
               numberedSlugs,
+              fillSlugOptions,
             });
 
       return [locale, slug];
@@ -444,13 +530,10 @@ export const getCanonicalSlug = ({ draft, defaultLocaleSlug, localizedSlugs, fil
     },
   } = collectionFile ?? collection;
 
-  if (canonicalSlugTemplate === '{{slug}}') {
-    return defaultLocaleSlug;
-  }
-
-  return fillTemplate(canonicalSlugTemplate, {
-    ...fillSlugOptions,
-    currentSlug: defaultLocaleSlug,
+  return fillCanonicalSlug({
+    template: canonicalSlugTemplate,
+    slug: defaultLocaleSlug,
+    options: fillSlugOptions,
   });
 };
 
@@ -514,6 +597,7 @@ export const getSlugs = ({
     defaultLocaleSlug,
     templateOnly,
     numberedSlugs,
+    fillSlugOptions,
   });
 
   // With the `slug_field` option, every file is named after the default locale’s slug, so the

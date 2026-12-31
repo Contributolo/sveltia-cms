@@ -17,6 +17,8 @@ import {
   undoEdit,
 } from '$lib/services/contents/editor/assistant/edits';
 import { assistantModelPreference } from '$lib/services/contents/editor/assistant/model';
+import { getValueLimits } from '$lib/services/contents/editor/assistant/model-limits';
+import { getSources } from '$lib/services/contents/editor/assistant/sources';
 import {
   getChatStore,
   getOpenChatId,
@@ -24,8 +26,14 @@ import {
   readChat,
   writeChat,
 } from '$lib/services/contents/editor/assistant/storage';
+import {
+  isWebSearchOn,
+  isWebSearchUnsupported,
+  requestWebSearchKey,
+} from '$lib/services/contents/editor/assistant/web-search';
 import { awaitPendingFieldUpdates } from '$lib/services/contents/editor/pending';
 import { complete } from '$lib/services/integrations/ai/client';
+import { createWebSearchTool } from '$lib/services/integrations/web-search/tool';
 import { getSnapshot } from '$lib/services/utils/state.svelte';
 
 /**
@@ -45,6 +53,7 @@ import { getSnapshot } from '$lib/services/utils/state.svelte';
  * AiService,
  * EntryDraft,
  * InternalLocaleCode,
+ * WebSearchResult,
  * } from '$lib/types/private';
  */
 
@@ -55,9 +64,33 @@ import { getSnapshot } from '$lib/services/utils/state.svelte';
 export const MAX_SENT_MESSAGES = 30;
 
 /**
+ * Number of the latest messages sent whatever their length: the question, and the exchange before
+ * it, which the question is often about.
+ */
+const MIN_SENT_MESSAGES = 3;
+/**
  * Interval between the updates of an answer being received, in milliseconds.
  */
 const PARTIAL_ANSWER_INTERVAL = 100;
+
+/**
+ * Leave out the oldest messages, so that the others are no longer than a limit in total. An answer
+ * holds the whole new value of each field it changes, so a few of them can be very long.
+ * @param {AssistantMessage[]} messages Messages.
+ * @param {number} maxLength Maximum length of the text of all the messages.
+ * @returns {AssistantMessage[]} Latest messages, at least {@link MIN_SENT_MESSAGES} if there are.
+ */
+const limitLength = (messages, maxLength) => {
+  let length = 0;
+
+  const lastLeftOut = messages.findLastIndex(({ text }, index) => {
+    length += text.length;
+
+    return length > maxLength && index < messages.length - MIN_SENT_MESSAGES;
+  });
+
+  return messages.slice(lastLeftOut + 1);
+};
 
 /**
  * Get the messages to send to the model: the latest ones, without the errors and any empty one,
@@ -68,14 +101,18 @@ const PARTIAL_ANSWER_INTERVAL = 100;
  * @param {AssistantMessage[]} messages Messages of the chat.
  * @param {object} [options] Options.
  * @param {boolean} [options.vision] Whether the model accepts images.
+ * @param {number} [options.maxLength] Maximum length of the text of all the messages, without the
+ * attached files. The latest exchange is sent even if it’s longer. Default: no limit.
  * @returns {AiMessage[]} Messages to send.
  */
-export const getRequestMessages = (messages, { vision = false } = {}) => {
+export const getRequestMessages = (messages, { vision = false, maxLength = Infinity } = {}) => {
   const budget = new AttachmentBudget({ vision });
 
-  const sent = messages
+  const latest = messages
     .filter(({ role, text }) => role !== 'error' && !!text.trim())
-    .slice(-MAX_SENT_MESSAGES)
+    .slice(-MAX_SENT_MESSAGES);
+
+  const sent = limitLength(latest, maxLength)
     .reverse()
     .map(({ role, text, attachments = [] }) => {
       const { images, text: attachedText } = getAttachmentContent(attachments, budget);
@@ -139,6 +176,12 @@ export class AssistantChat {
    * as rendering a long one takes a while. Empty if there’s none.
    */
   partialAnswer = $state('');
+
+  /**
+   * What the model is searching the web for. Empty if it’s not searching.
+   * @type {string}
+   */
+  searchQuery = $state('');
 
   /**
    * Text the user is writing, kept while the panel is closed.
@@ -247,13 +290,56 @@ export class AssistantChat {
    * @param {AiService} args.service Service to ask.
    * @param {AiModel} args.model Model to ask.
    * @param {string} args.apiKey API key, which can be empty for a service that takes none.
+   * @param {string} [args.searchApiKey] API key of the web search service, given if the model can
+   * search the web.
    */
-  async #request({ draft, locale, service, model, apiKey }) {
+  async #request({ draft, locale, service, model, apiKey, searchApiKey }) {
     const controller = new AbortController();
     /** Answer received so far, which is ahead of the one shown. */
     let answer = '';
     /** @type {ReturnType<typeof globalThis.setTimeout> | undefined} */
     let timer;
+    /** @type {WebSearchResult[]} */
+    const found = [];
+
+    /**
+     * Get the sources to keep with an answer.
+     * @param {string} text Answer.
+     * @returns {Pick<AssistantMessage, 'sources'>} Property to add to the message, if any.
+     */
+    const getSourcesProp = (text) => {
+      const sources = getSources(found, text);
+
+      return sources.length ? { sources } : {};
+    };
+
+    const tools = searchApiKey
+      ? [
+          createWebSearchTool({
+            apiKey: searchApiKey,
+            /**
+             * Show what is being searched for.
+             * @param {string} query Query.
+             */
+            onSearch: (query) => {
+              if (!controller.signal.aborted) {
+                this.searchQuery = query;
+              }
+            },
+            /**
+             * Keep the results of a search.
+             * @param {WebSearchResult[]} results Results.
+             */
+            onResults: (results) => {
+              found.push(...results);
+
+              if (!controller.signal.aborted) {
+                this.searchQuery = '';
+              }
+            },
+          }),
+        ]
+      : undefined;
 
     this.#controller = controller;
     this.pending = true;
@@ -267,10 +353,12 @@ export class AssistantChat {
       // The entry as it is now, before the user changes it again while waiting
       const baseValues = getSnapshot(draft.currentValues);
 
-      const { systemPrompt, truncatedKeyPaths, canEdit } = createContext({
+      const { systemPrompt, truncatedKeyPaths, canEdit, maxTokens } = createContext({
         draft,
         locale,
+        model,
         includeEntry: this.includeEntry,
+        webSearch: !!tools,
       });
 
       const text = await complete({
@@ -278,8 +366,14 @@ export class AssistantChat {
         model,
         apiKey,
         systemPrompt,
-        messages: getRequestMessages(this.messages, { vision: model.vision }),
+        messages: getRequestMessages(this.messages, {
+          vision: model.vision,
+          // As much room as the values of the entry have
+          maxLength: getValueLimits(model).maxValuesLength,
+        }),
         signal: controller.signal,
+        ...(tools ? { tools } : {}),
+        ...(maxTokens ? { maxTokens } : {}),
         /**
          * Show the answer received so far.
          * @param {string} receivedText Text.
@@ -314,6 +408,7 @@ export class AssistantChat {
         text,
         modelName: model.name,
         ...(edits.length ? { edits } : {}),
+        ...getSourcesProp(text),
       });
     } catch (ex) {
       // What has been received is kept if the user has stopped the answer, short of the changes,
@@ -323,16 +418,46 @@ export class AssistantChat {
       if (!controller.signal.aborted) {
         this.#add({ role: 'error', text: /** @type {Error} */ (ex).message });
       } else if (text) {
-        this.#add({ role: 'assistant', text, modelName: model.name });
+        this.#add({ role: 'assistant', text, modelName: model.name, ...getSourcesProp(text) });
       }
     } finally {
       globalThis.clearTimeout(timer);
       this.partialAnswer = '';
+      this.searchQuery = '';
       this.#controller = undefined;
       this.pending = false;
     }
 
     await this.#save();
+  }
+
+  /**
+   * Get what a request takes: the model, its API key and, if web search is on, the one of the
+   * search service. The user is asked for the keys there are none of.
+   * @param {EntryDraft} draft Entry draft the chat is about.
+   * @returns {Promise<{ service: AiService, model: AiModel, apiKey: string,
+   * searchApiKey?: string } | undefined>} Selection, or `undefined` if the user has cancelled, or
+   * the selected model can’t search the web while it’s on.
+   */
+  async #getSelection(draft) {
+    if (isWebSearchUnsupported(draft)) {
+      return undefined;
+    }
+
+    const selection = await assistantModelPreference.request();
+
+    // The user may have selected another model along with the key
+    if (!selection || isWebSearchUnsupported(draft)) {
+      return undefined;
+    }
+
+    if (!isWebSearchOn(draft)) {
+      return selection;
+    }
+
+    const searchApiKey = await requestWebSearchKey();
+
+    return searchApiKey ? { ...selection, searchApiKey } : undefined;
   }
 
   /**
@@ -348,7 +473,7 @@ export class AssistantChat {
       return;
     }
 
-    const selection = await assistantModelPreference.request();
+    const selection = await this.#getSelection(draft);
 
     // The user may have sent it in the meantime, e.g. with a double click, or selected a model that
     // doesn’t accept the attached images along with the key
@@ -414,7 +539,7 @@ export class AssistantChat {
       return;
     }
 
-    const selection = await assistantModelPreference.request();
+    const selection = await this.#getSelection(draft);
 
     if (!selection || this.pending) {
       return;

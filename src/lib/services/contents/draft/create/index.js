@@ -29,6 +29,7 @@ import {
 import { createValueMap } from '$lib/services/contents/draft/create/versioned-map.svelte';
 import { getDefaultValues } from '$lib/services/contents/draft/defaults';
 import { sharePendingEntries } from '$lib/services/contents/draft/file-drafts';
+import { createHeldValueHooks } from '$lib/services/contents/draft/held-values';
 import { latestDraft } from '$lib/services/contents/draft/state.svelte';
 import { resetCustomFieldValidation } from '$lib/services/contents/draft/validate/custom-fields';
 import { getSlugKey, getUrlSlug } from '$lib/services/contents/entry/slug-key';
@@ -259,6 +260,13 @@ export const buildDraft = ({
 
   const canShowSecondPane = getEditorOption('second_pane');
   const canUseAssistant = getEditorOption('assistant') !== false;
+
+  // The most specific `editor.assistant` object that sets `web_search` wins
+  const canSearchWeb =
+    [indexFile, collectionFile, collection, cmsConfig.current]
+      .map((config) => /** @type {any} */ (config?.editor?.assistant)?.web_search)
+      .find((value) => typeof value === 'boolean') ?? true;
+
   // `getEditorOption()` gives `true` when the option isn’t set anywhere
   const previewSizesOption = getEditorOption('preview_sizes');
   const previewSizes = Array.isArray(previewSizesOption) ? previewSizesOption : undefined;
@@ -379,6 +387,7 @@ export const buildDraft = ({
       canLivePreview,
       canShowSecondPane,
       canUseAssistant,
+      canSearchWeb,
       previewSizes,
       assistantInstructions,
       collectionName,
@@ -401,14 +410,8 @@ export const buildDraft = ({
       // The value proxies are created below, as they need a reference to the reactive draft
       currentValues: {},
       files: {},
-      // Versioned like `currentValues`, so the component editors can share a value map snapshot
-      // rather than each taking its own on every change
-      extraValues: Object.fromEntries(
-        allLocales.map((locale) => [
-          locale,
-          createValueMap(extraValues?.[locale] ? getSnapshot(extraValues[locale]) : {}),
-        ]),
-      ),
+      extraValues: {},
+      heldValues: {},
       validities: Object.fromEntries(allLocales.map((locale) => [locale, {}])),
       validationMessages: Object.fromEntries(allLocales.map((locale) => [locale, {}])),
       // Any locale-agnostic view states will be put under the `_` key
@@ -426,6 +429,15 @@ export const buildDraft = ({
     },
     STATIC_DRAFT_KEYS,
   );
+
+  // Versioned like `currentValues`, so the component editors can share a value map snapshot rather
+  // than each taking its own on every change
+  allLocales.forEach((locale) => {
+    draft.extraValues[locale] = createValueMap(
+      extraValues?.[locale] ? getSnapshot(extraValues[locale]) : {},
+      createHeldValueHooks(draft, locale),
+    );
+  });
 
   enabledLocales.forEach((locale) => {
     draft.currentValues[locale] = createProxy({

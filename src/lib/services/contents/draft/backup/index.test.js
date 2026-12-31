@@ -53,7 +53,8 @@ vi.mock('$lib/services/contents/draft', async () => ({
 vi.mock('$lib/services/contents/draft/create/proxy.svelte', () => ({
   createProxy: vi.fn(({ target }) => target),
 }));
-vi.mock('$lib/services/contents/draft/create/versioned-map.svelte', () => ({
+vi.mock('$lib/services/contents/draft/create/versioned-map.svelte', async (importOriginal) => ({
+  ...(await importOriginal()),
   createValueMap: vi.fn((target) => target),
 }));
 vi.mock('$lib/services/contents/collection/entries/reorder/config', () => ({
@@ -96,6 +97,7 @@ describe('draft/backup', () => {
   let resetBackupToastState;
   let scheduleBackup;
   let cancelBackup;
+  let flushBackup;
 
   // Mock IndexedDB constructor to return our mock (must happen before importing backup module)
   // Vitest 4 requires proper constructor with 'class' keyword
@@ -134,6 +136,7 @@ describe('draft/backup', () => {
       resetBackupToastState,
       scheduleBackup,
       cancelBackup,
+      flushBackup,
     } = backupModule);
 
     // Mock stores
@@ -751,6 +754,56 @@ describe('draft/backup', () => {
       await saveBackup(draft);
 
       expect(mockBackupDB.put).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('comparing the draft', () => {
+    /**
+     * Make a draft with reactive values.
+     * @returns {any} Draft.
+     */
+    const makeDraft = () =>
+      createState({
+        collectionName: 'posts',
+        originalEntry: { slug: 'my-post', subPath: 'my-post' },
+        currentLocales: { en: true },
+        currentSlugs: { en: 'my-post' },
+        originalValues: { en: { title: 'Old' } },
+        currentValues: { en: { title: 'New' } },
+        files: {},
+        interacted: true,
+      });
+
+    it('should compare snapshots rather than the reactive values', async () => {
+      vi.mocked(isDraftModified).mockReturnValue(true);
+
+      await saveBackup(makeDraft());
+
+      const [[compared]] = vi.mocked(isDraftModified).mock.calls;
+
+      expect(isProxy(compared.currentValues.en)).toBe(false);
+      expect(isProxy(compared.originalValues.en)).toBe(false);
+      expect(compared.currentValues.en).toEqual({ title: 'New' });
+    });
+
+    it('should compare only once for a draft someone else has taken over', async () => {
+      const draft = makeDraft();
+      const key = /** @type {string} */ (getDraftLockKey(draft));
+
+      Object.assign(entryLocks, {
+        connection: 'mine',
+        locks: { [key]: { key, user_id: 'u2', name: 'Bob', since: '', connection: 'theirs' } },
+      });
+      vi.mocked(isDraftModified).mockReturnValue(true);
+
+      try {
+        await saveBackup(draft);
+      } finally {
+        Object.assign(entryLocks, { connection: '', locks: {} });
+      }
+
+      expect(mockBackupDB.put).toHaveBeenCalled();
+      expect(isDraftModified).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -1503,6 +1556,29 @@ describe('draft/backup', () => {
       expect(mockBackupDB.put).toHaveBeenCalledWith(
         expect.objectContaining({ currentValues: { en: { title: 'Hello' } } }),
       );
+    });
+
+    it('should save a scheduled backup right away, once', async () => {
+      await flushBackup();
+      expect(mockBackupDB.put).not.toHaveBeenCalled();
+
+      scheduleBackup(createDraft('Hello'));
+      await flushBackup();
+      expect(mockBackupDB.put).toHaveBeenCalledOnce();
+
+      await vi.advanceTimersByTimeAsync(600);
+      await flushBackup();
+      expect(mockBackupDB.put).toHaveBeenCalledOnce();
+    });
+
+    it('should log a failure to save a scheduled backup', async () => {
+      const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+      mockBackupDB.put.mockRejectedValueOnce(new Error('Quota'));
+      scheduleBackup(createDraft('Hello'));
+      await expect(flushBackup()).resolves.toBeUndefined();
+      expect(consoleErrorSpy).toHaveBeenCalledOnce();
+      consoleErrorSpy.mockRestore();
     });
 
     it('should only save the latest of the drafts scheduled in a row', async () => {

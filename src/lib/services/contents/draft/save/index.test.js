@@ -15,6 +15,7 @@ import { getCollection } from '$lib/services/contents/collection';
 import { contentUpdatesToast } from '$lib/services/contents/collection/data';
 import { getEntriesByCollection } from '$lib/services/contents/collection/entries';
 import { getOrderFieldKey } from '$lib/services/contents/collection/entries/reorder/config';
+import { buildNestedMoveChanges } from '$lib/services/contents/collection/nested/move';
 import { getDraftAssetMetadataChanges } from '$lib/services/contents/draft/asset-metadata';
 import { cancelBackup } from '$lib/services/contents/draft/backup';
 import { getBackupSlug } from '$lib/services/contents/draft/backup/keys';
@@ -29,6 +30,7 @@ import { validateEntry } from '$lib/services/contents/draft/validate';
 import { expandInvalidFields } from '$lib/services/contents/editor/fields';
 import { awaitPendingFieldUpdates } from '$lib/services/contents/editor/pending';
 import { clearEntryHistoryCache } from '$lib/services/contents/entry/history';
+import { createOwnLinkUpdater } from '$lib/services/contents/entry/links/update';
 import { buildCascadeChanges } from '$lib/services/contents/entry/relations/cascade/update';
 import { getEntrySummary } from '$lib/services/contents/entry/summary';
 import { assignAutoNowValues } from '$lib/services/contents/fields/date-time/auto-now';
@@ -65,6 +67,11 @@ vi.mock('$lib/services/assets/folders', async (importOriginal) => ({
   .../** @type {object} */ (await importOriginal()),
   getAssetFoldersByPath: vi.fn(() => []),
 }));
+vi.mock('$lib/services/contents/collection/nested/move', async (importOriginal) => {
+  const module = /** @type {any} */ (await importOriginal());
+
+  return { ...module, buildNestedMoveChanges: vi.fn(module.buildNestedMoveChanges) };
+});
 vi.mock('$lib/services/contents/folders', async (importOriginal) => ({
   .../** @type {object} */ (await importOriginal()),
   getEntryFoldersByPath: vi.fn(() => []),
@@ -137,6 +144,16 @@ vi.mock('$lib/services/contents/entry/history');
 vi.mock('$lib/services/contents/entry/relations/cascade/update', () => ({
   buildCascadeChanges: vi.fn(async () => ({ changes: [], savingEntries: [] })),
 }));
+// The partial drafts here have no URL that could change
+vi.mock('$lib/services/contents/entry/links/relocations', () => ({
+  getRelocations: vi.fn(() => []),
+  getBranchRelocations: vi.fn(() => []),
+}));
+vi.mock('$lib/services/contents/entry/links/update', async (importOriginal) => {
+  const actual = /** @type {any} */ (await importOriginal());
+
+  return { ...actual, createOwnLinkUpdater: vi.fn(actual.createOwnLinkUpdater) };
+});
 vi.mock('$lib/services/contents/entry/summary', () => ({
   getEntrySummary: vi.fn((_collection, entry) => `Summary of ${entry.slug}`),
 }));
@@ -272,6 +289,31 @@ describe('draft/save/index', () => {
       expect(contentUpdatesToast.current).toEqual(expect.objectContaining({ published: false }));
       // The configured branch hasn’t moved, so what its last commit did still stands
       expect(vi.mocked(setLastCommitPublishHint)).not.toHaveBeenCalled();
+    });
+
+    it('should name the pull request branch of a nested entry after its path', async () => {
+      const locales = { en: { slug: 'drill', path: 'posts/2026/drill.md', content: {} } };
+      const savingEntry = { id: 'test-id', slug: 'drill', subPath: '2026/drill', locales };
+
+      Object.assign(mockDraft.collection, { fields: [], nested: { subfolders: false } });
+      vi.mocked(isWorkflowDraft).mockReturnValue(true);
+      vi.mocked(createSavingEntryData).mockResolvedValue({
+        savingEntry,
+        changes: [],
+        savingAssets: [],
+      });
+      vi.mocked(saveWorkflowChanges).mockResolvedValue({
+        commit: { sha: 'abc', files: {} },
+        savedEntries: [savingEntry],
+        savedAssets: [],
+      });
+
+      await saveEntry();
+
+      // Not only the file name, which an entry in another folder can have too
+      expect(saveWorkflowChanges).toHaveBeenCalledWith(
+        expect.objectContaining({ slug: '2026/drill' }),
+      );
     });
 
     it('should refuse to save a read-only entry', async () => {
@@ -752,7 +794,8 @@ describe('draft/save/index', () => {
       // A Compute field referring to an auto-increment number or an `auto_now` date is saved with
       // the value just assigned rather than the one from before
       expect(updateComputedValues).toHaveBeenCalledWith(mockDraft, { saving: true });
-      expect(order).toEqual(['autoIncrement', 'autoNow', 'compute', 'changes']);
+      // Once before the lists are sorted, and once after
+      expect(order).toEqual(['autoIncrement', 'autoNow', 'compute', 'compute', 'changes']);
     });
 
     it('should not set the auto-now DateTime fields when refusing to save over a change', async () => {
@@ -1516,6 +1559,28 @@ describe('draft/save/index', () => {
       expect(saveWorkflowChanges).toHaveBeenCalledOnce();
     });
 
+    it('should tell the pull request which entries are rewritten or moved along', async () => {
+      const referrer = /** @type {any} */ ({ id: 'referrer', slug: 'referrer', locales: {} });
+      const child = /** @type {any} */ ({ id: 'child', slug: 'child', locales: {} });
+
+      vi.mocked(isWorkflowDraft).mockReturnValue(true);
+      vi.mocked(saveWorkflowChanges).mockResolvedValue({ savedEntries: [], savedAssets: [] });
+      vi.mocked(buildCascadeChanges).mockResolvedValueOnce({
+        changes: [],
+        savingEntries: [referrer],
+      });
+      vi.mocked(buildNestedMoveChanges).mockResolvedValueOnce({
+        changes: [],
+        savingEntries: [child],
+      });
+
+      await saveEntry();
+
+      expect(saveWorkflowChanges).toHaveBeenCalledWith(
+        expect.objectContaining({ rewrittenEntries: [referrer, child] }),
+      );
+    });
+
     it('should exchange the images with the pending entries, also in a pull request', async () => {
       /**
        * Build a pending entry with a new file for an image.
@@ -1658,6 +1723,34 @@ describe('draft/save/index', () => {
       );
       expect(getCollection).toHaveBeenCalledWith('tags');
       expect(contentUpdatesToast.current).toEqual(expect.objectContaining({ count: 2 }));
+    });
+
+    it('should update the links in what is saved to the new URLs', async () => {
+      const svelte = createPendingEntry('svelte');
+      const update = vi.fn((/** @type {any} */ entry) => entry);
+      const entry = { id: 'test-id', slug: 'test-post', locales: {} };
+
+      mockDraft.currentValues = { en: { title: 'Test Post', 'tags.0': 'svelte' } };
+      mockDraft.pendingEntries = [svelte];
+      vi.mocked(createOwnLinkUpdater).mockReturnValueOnce(/** @type {any} */ ({ update }));
+      vi.mocked(createOwnLinkUpdater).mockReturnValueOnce(/** @type {any} */ ({ update }));
+      vi.mocked(createSavingEntryData).mockImplementationOnce(
+        async ({ updateLinks }) =>
+          /** @type {any} */ ({
+            savingEntry: /** @type {any} */ (updateLinks)(entry),
+            changes: [],
+            savingAssets: [],
+          }),
+      );
+
+      await saveEntry();
+
+      // The entry being edited, with its draft, then the new entry committed along with it
+      expect(update.mock.calls[0]).toEqual([entry, [expect.anything()]]);
+      expect(update.mock.calls[1]).toEqual([
+        expect.objectContaining({ id: 'id-svelte' }),
+        undefined,
+      ]);
     });
 
     it('should call the preSave event hooks of the pending entries once they’re committed', async () => {

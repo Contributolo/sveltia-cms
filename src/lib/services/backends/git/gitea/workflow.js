@@ -6,6 +6,7 @@ import {
   getWorkflowRepository,
   isOpenAuthoringConfigured,
 } from '$lib/services/backends/git/gitea/fork';
+import { fetchPullRequestCommits } from '$lib/services/backends/git/gitea/pull-request-commits';
 import {
   createPullRequest,
   deleteBranch,
@@ -61,6 +62,7 @@ import {
 } from '$lib/services/backends/git/shared/workflow';
 import {
   fetchOpenRequests,
+  forgettingReviews,
   skipsFileContents,
   skipsFiles,
 } from '$lib/services/backends/git/shared/workflow-reads';
@@ -333,8 +335,10 @@ export const updateStatus = (pullRequest, status) =>
  * @param {string} [body] Text of the review, if any.
  * @returns {Promise<void>}
  */
-export const approve = (pullRequest, body) =>
-  approvePullRequest(repository, pullRequest, 'APPROVED', body);
+export const approve = forgettingReviews(
+  (pullRequest, /** @type {string | undefined} */ body = undefined) =>
+    approvePullRequest(repository, pullRequest, 'APPROVED', body),
+);
 
 /**
  * Withdraw the signed-in user’s approval of the pull request by deleting their approving reviews,
@@ -344,7 +348,7 @@ export const approve = (pullRequest, body) =>
  * @see https://docs.gitea.com/api/next/#tag/repository/operation/repoListPullReviews
  * @see https://docs.gitea.com/api/next/#tag/repository/operation/repoDeletePullReview
  */
-export const withdrawApproval = (pullRequest) =>
+export const withdrawApproval = forgettingReviews((pullRequest) =>
   withdrawOwnApprovals(repository, pullRequest, {
     /**
      * List the reviews of the pull request, across all pages.
@@ -359,7 +363,8 @@ export const withdrawApproval = (pullRequest) =>
      * @returns {Promise<unknown>} Response.
      */
     withdrawReview: (path) => fetchAPI(path, { method: 'DELETE', responseType: 'text' }),
-  });
+  }),
+);
 
 /**
  * Map of the file statuses the REST API reports to {@link WorkflowChangedFile} ones. A copy adds a
@@ -449,8 +454,8 @@ export const fetchMergeState = async (pullRequest) => {
     /**
      * List the files the pull request changes at the head commit.
      * @param {string} sha Head commit.
-     * @returns {Promise<{ files: WorkflowChangedFile[], complete: boolean }>} Files, and whether
-     * the list is complete.
+     * @returns {Promise<Pick<WorkflowMergeState, 'files' | 'complete' | 'mergeBaseSHA'>>} Files,
+     * whether the list is complete, and the commit they’re compared with.
      */
     listChangedFiles: async (sha) => {
       const { files, complete } = await fetchChangedFiles(number, sha);
@@ -462,6 +467,7 @@ export const fetchMergeState = async (pullRequest) => {
           fetchFileModes,
         }),
         complete,
+        mergeBaseSHA: item.merge_base,
       };
     },
   });
@@ -598,6 +604,7 @@ export default {
   fetchBranchHead,
   fetchMergeState,
   fetchUnchangedPaths,
+  fetchPullRequestCommits,
   publish,
   discard,
   createBranch,

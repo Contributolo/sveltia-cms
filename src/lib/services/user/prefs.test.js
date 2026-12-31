@@ -423,6 +423,58 @@ describe('prefs service', () => {
     expect(mockAppLocale.current).toEqual('fr');
   });
 
+  it('should prefer the site locale over the browser language when automatic', async () => {
+    mockLocalStorage.get.mockResolvedValue({ locale: 'auto' });
+
+    const { navigatorLocale, siteLocale } = await import('./prefs.svelte.js');
+
+    navigatorLocale.current = 'ja';
+    siteLocale.current = 'fr';
+
+    await wait();
+
+    expect(mockAppLocale.current).toBe('fr');
+
+    // The site stops asking for a locale
+    siteLocale.current = undefined;
+
+    await wait();
+
+    expect(mockAppLocale.current).toBe('ja');
+  });
+
+  it('should apply a site locale that becomes known after the preferences', async () => {
+    mockLocalStorage.get.mockResolvedValue({ locale: 'auto' });
+
+    const { navigatorLocale, siteLocale } = await import('./prefs.svelte.js');
+
+    navigatorLocale.current = 'ja';
+
+    await wait();
+
+    expect(mockAppLocale.current).toBe('ja');
+
+    siteLocale.current = 'fr';
+
+    await wait();
+
+    expect(mockAppLocale.current).toBe('fr');
+  });
+
+  it('should prefer the language the user picked over the site locale', async () => {
+    mockLocalStorage.get.mockResolvedValue({ locale: 'ja' });
+
+    const { siteLocale, resolveLocalePref } = await import('./prefs.svelte.js');
+
+    siteLocale.current = 'fr';
+
+    await wait();
+
+    expect(mockAppLocale.current).toBe('ja');
+    expect(resolveLocalePref('ja')).toBe('ja');
+    expect(resolveLocalePref('auto')).toBe('fr');
+  });
+
   it('should use dark theme when system prefers dark mode', async () => {
     vi.stubGlobal(
       'matchMedia',
@@ -502,5 +554,54 @@ describe('prefs service', () => {
 
     // Should not throw
     await expect(wait()).resolves.toBeUndefined();
+  });
+
+  it('should save the preferences right away, once loaded', async () => {
+    /** @type {(value: any) => void} */
+    let load = () => undefined;
+
+    mockLocalStorage.get.mockReturnValueOnce(
+      new Promise((resolve) => {
+        load = resolve;
+      }),
+    );
+
+    const { prefs, savePrefs } = await import('./prefs.svelte.js');
+
+    await savePrefs();
+    expect(mockLocalStorage.set).not.toHaveBeenCalled();
+
+    load({ theme: 'dark' });
+    await wait();
+    mockLocalStorage.set.mockClear();
+    await savePrefs();
+    expect(mockLocalStorage.set).toHaveBeenCalledWith(
+      'sveltia-cms.prefs',
+      expect.objectContaining({ theme: prefs.theme }),
+    );
+
+    mockLocalStorage.set.mockRejectedValueOnce(new Error('Quota'));
+    await expect(savePrefs()).resolves.toBeUndefined();
+  });
+
+  it('should replace the preferences with the stored ones', async () => {
+    mockLocalStorage.get.mockResolvedValue({
+      apiKeys: { google: 'key' },
+      logins: { cloud: 'me' },
+    });
+
+    const { prefs, reloadPrefs } = await import('./prefs.svelte.js');
+
+    await wait();
+    mockLocalStorage.get.mockResolvedValue({ apiKeys: {}, theme: 'light' });
+
+    await expect(reloadPrefs()).resolves.toBe(true);
+    expect(prefs.apiKeys).toEqual({});
+    expect(prefs.theme).toBe('light');
+    expect(prefs).not.toHaveProperty('logins');
+
+    mockLocalStorage.get.mockRejectedValue(new Error('SecurityError'));
+    await expect(reloadPrefs()).resolves.toBe(false);
+    expect(prefs.theme).toBe('light');
   });
 });

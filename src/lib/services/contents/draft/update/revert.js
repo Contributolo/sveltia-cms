@@ -1,8 +1,13 @@
 import equal from 'fast-deep-equal';
 
 import { collectFieldValues, suspendAutoDuplication } from '$lib/services/contents/draft';
+import { clearHeldValues } from '$lib/services/contents/draft/held-values';
 import { getDraftFieldArgs, getField } from '$lib/services/contents/entry/fields';
-import { hasKeyPath, isKeyPathWithin } from '$lib/services/contents/entry/key-paths';
+import {
+  getParentKeyPath,
+  hasKeyPath,
+  isKeyPathWithin,
+} from '$lib/services/contents/entry/key-paths';
 import { getValueOwnerField } from '$lib/services/contents/entry/owner-field';
 import { syncAllDuplicateKeys } from '$lib/services/contents/fields/key-value/duplicate-keys';
 import { getPairedListKeyPaths } from '$lib/services/contents/fields/list/pairing';
@@ -248,9 +253,7 @@ const getRevertedPairedListKeyPaths = ({ draft, keyPath }) => {
     getDraftFieldArgs(draft, { keyPath, valueMap: currentValues[defaultLocale] }),
   );
 
-  return fieldConfig
-    ? getPairedListKeyPaths([fieldConfig], keyPath.split('.').slice(0, -1).join('.'))
-    : [];
+  return fieldConfig ? getPairedListKeyPaths([fieldConfig], getParentKeyPath(keyPath)) : [];
 };
 
 /**
@@ -286,6 +289,11 @@ export const revertChanges = ({ draft, locale: targetLanguage = '', keyPath = ''
       });
     });
   }
+
+  // A held change goes away along with the value it was made to, but the value may be the original
+  (targetLanguage ? [targetLanguage] : allLocales).forEach((locale) => {
+    clearHeldValues(draft, locale, keyPath);
+  });
 
   // The items of a paired List field are added, removed and moved in every locale at once, so
   // reverting them in the default locale alone would leave them out of line with the other locales.

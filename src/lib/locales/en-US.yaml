@@ -897,9 +897,9 @@ custom_pages: Pages
 mobile_promo_title: Sveltia CMS is now available on mobile!
 mobile_promo_button: Give it a try
 
-# New language infobar: encouraging users to switch to a newly available language
+# New language infobar: offering users another UI language, such as their browser’s
 # {$locale} is the localized language name, e.g., “French”
-new_language_available: Sveltia CMS is now available in {$locale}!
+new_language_available: Sveltia CMS is also available in {$locale}.
 change_language: Change Language
 
 # Live reload infobar: shown when the CMS runs on a page that a framework’s development server (e.g.
@@ -1312,6 +1312,10 @@ readonly_role: You have view-only access. You can view content and assets but ca
 readonly_reference: The entry is read-only, so the reference can’t be removed.
 # {$entries} is a comma-separated list of entries, each shown as “Collection › Entry”
 cannot_rename_referenced_entry: 'This entry can’t be renamed, because the following read-only entries refer to it by its current name: {$entries}.'
+# {$entries} is a comma-separated list of entries, each shown as “Collection › Entry”
+cannot_rename_component_referenced_entry: 'This entry can’t be renamed, because references to it in the following entries can’t be updated automatically: {$entries}. Remove or change those references first.'
+# Shown in the deletion dialog for a reference made by an editor component in an entry’s body
+cannot_update_component_reference: The reference in this component can’t be removed automatically.
 # {$entries} is a comma-separated list of entries, each shown as “Collection › Entry”
 cannot_move_referenced_asset: 'This asset can’t be moved or renamed, because the following read-only entries use it: {$entries}.'
 
@@ -2000,6 +2004,8 @@ enter_template_name: Enter a name for the template.
 template_replace_note: A template with this name already exists. It will be replaced.
 # Note shown when some files or related entries of the entry can’t be part of the template
 template_assets_note: Files that haven’t been saved or that belong to this entry only, and references to entries that haven’t been saved, won’t be included.
+# Note shown when a change held back by the rich text editor can’t be part of the template
+template_held_note: This entry has a change that hasn’t been saved because it would add code. It won’t be included.
 # Toast shown after an entry has been saved as a template
 template_saved: Template saved.
 # Error shown when a template couldn’t be saved
@@ -2253,6 +2259,9 @@ preview_file: Preview {$name}
 # Responsive design mode of the preview pane, which shows the preview at the size of a device.
 # Label of the button that turns the mode on and off
 responsive_design_mode: Responsive Design Mode
+# Fullscreen mode of the preview pane. Labels of the button that turns the mode on and off
+enter_preview_fullscreen: Enter Fullscreen
+exit_preview_fullscreen: Exit Fullscreen
 # Accessible label of the bar of controls above the preview
 preview_size_controls: Preview Size Controls
 # Accessible label of the menu of viewport sizes
@@ -2592,6 +2601,9 @@ validation:
   # Key of a keyed List field item that is a whole number, which doesn’t keep its order in a map
   key_numeric: The key can’t be a whole number, as the items would lose their order.
 
+  # Change held back by the rich text editor because it would make code run
+  change_held: This field has a change that hasn’t been saved because it would add code. See the message in the editor.
+
   # Custom field validation error
   invalid_value: Invalid value.
   unexpected_error: Unexpected error occurred.
@@ -2695,6 +2707,21 @@ entry_sidebar:
     include_entry: Share this entry with the AI model
     select_model: Select Model
     error: The AI model couldn’t answer.
+    # Web search by the AI model with a search service. {$service} is the service name
+    web_search:
+      # Title of the dialog asking for the API key
+      title: Web Search
+      # Toggle button and its tooltip
+      toggle: Search the web
+      toggle_description: Let the AI model search the web. The search words it chooses, which may include text from this entry, are sent to {$service}.
+      # {$query} is what the AI model is searching for
+      searching: Searching the web for “{$query}”…
+      # Heading of the list of web pages found, under an answer
+      sources: Sources
+      unsupported: The selected AI model can’t search the web. Select another model or turn off web search.
+      # Description with embedded links
+      # {$homeHref} and {$apiKeyHref} are HTML anchor attributes for the service homepage and API key page
+      description: Sign up for <a {$homeHref}>{$service}</a> and enter <a {$apiKeyHref}>your API Key</a> here to let the AI model search the web. The service may charge you for each search.
     # Files attached to a message, which are sent to the AI model along with it
     attachments:
       # aria-label of the list of files
@@ -3381,6 +3408,7 @@ config:
     parse_failed: The configuration file could not be parsed.
     parse_failed_invalid_object: The configuration file is not a valid JavaScript object.
     parse_failed_unsupported_type: The configuration file is not a valid file type. Only YAML, TOML and JSON are supported.
+    details_unavailable: The configuration has errors, but their details couldn’t be loaded. Check your connection and reload the page.
     no_collection: Collections are not defined.
     # Don’t localize `hide`
     no_visible_collection: At least one collection must be visible. Check the `hide` option.
@@ -3703,6 +3731,14 @@ config:
     list_field_map_key_conditional: The List field’s `map_key_field` option refers to `{$name}`, but the subfield can’t be hidden, as each item needs a key. Remove its `condition` option.
     # {$name} is the subfield name; Don’t localize `map_key_field`, `i18n: false` and `i18n: duplicate`
     list_field_map_key_not_localized: 'The List field’s `map_key_field` option refers to `{$name}`, but the subfield can’t have `i18n: false`, as the items need a key in every locale. Use `i18n: duplicate` or remove the option.'
+    # Don’t localize `sort_by` and `field`
+    list_field_sort_by_no_field: The List field’s `sort_by` option requires the `field` property, which names the subfield to sort the items by.
+    # Don’t localize `sort_by`, `field`, `fields` and `types`
+    list_field_sort_by_field_not_allowed: The List field’s `sort_by` option can’t have the `field` property, as a list without the `fields` or `types` option is sorted by its items.
+    # {$name} is the subfield name, and {$widget} is its field type; Don’t localize `sort_by`
+    list_field_sort_by_invalid_type: The List field’s `sort_by` option refers to `{$name}`, but the values of a `{$widget}` field can’t be sorted.
+    # {$name} is the subfield name; Don’t localize `sort_by` and `multiple`
+    list_field_sort_by_multiple: The List field’s `sort_by` option refers to `{$name}`, but the values of a field with the `multiple` option can’t be sorted.
     # Don’t localize `i18n`, `duplicate_if_empty`, `multiple` and `true`
     duplicate_if_empty_multiple: 'The `i18n: duplicate_if_empty` option is not supported for a field with the `multiple` option, so the field works like one with `i18n: true`.'
     # Don’t localize `default` and `multiple`
@@ -3874,6 +3910,8 @@ config:
     localize_format_without_i18n: The `localize_format` option is `true`, but i18n isn’t enabled for the collection, so the value is written in English. Set the option to a locale code like `de` instead.
     # {$locale} is the locale code from the configuration; Don’t localize `localize_format`
     localize_format_unsupported_locale: The `localize_format` option is set to `{$locale}`, which isn’t a supported locale, so the value is written in English.
+    # {$locale} is the locale code from the configuration; Don’t localize `locale`
+    unsupported_ui_locale: The `locale` option is set to `{$locale}`, which isn’t a supported UI language. The browser’s language is used instead.
     # Don’t localize `preview_path`
     preview_path_no_date_field: The `preview_path` option uses date and time tags, but the collection has no DateTime field to read them from, so the preview link won’t be shown.
     # {$name} is the field name from the configuration; Don’t localize `preview_path_date_field`
@@ -4770,6 +4808,15 @@ prefs:
     # {$service} is the AI service name
     field_label: '{$service} API Key'
 
+    # Services the AI Assistant searches the web with
+    web_search:
+      api_keys:
+        title: Web Search Service API Keys
+        description: Manage API keys for the services the AI Assistant searches the web with.
+      # API key input label, e.g., “Firecrawl API Key”
+      # {$service} is the search service name
+      field_label: '{$service} API Key'
+
     # Section to add models of the user’s own, such as one served by Ollama on their computer
     custom_models:
       title: Your Own Models
@@ -4799,6 +4846,7 @@ prefs:
       model_url: Endpoint URL (optional)
       vision: Accepts images
       thinking: Thinks before answering
+      max_input_tokens: Maximum Input Tokens
       max_output_tokens: Maximum Output Tokens
       error:
         missing_name: Enter a name for the provider.

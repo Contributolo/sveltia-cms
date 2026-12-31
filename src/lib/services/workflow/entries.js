@@ -4,7 +4,6 @@ import { parseAssetFileInfo } from '$lib/services/backends/git/shared/parse-file
 import { toFileListItem } from '$lib/services/backends/git/shared/tree';
 import { createFileList } from '$lib/services/backends/process';
 import { isInRootDir } from '$lib/services/backends/root-dir';
-import { isReadonly } from '$lib/services/config/readonly';
 import { allEntries, findEntryByPaths } from '$lib/services/contents';
 import { getCollection } from '$lib/services/contents/collection';
 import { isCompanionCollectionName } from '$lib/services/contents/collection/companion-names';
@@ -13,7 +12,6 @@ import {
   matchesCollectionFilter,
 } from '$lib/services/contents/collection/entries';
 import { getCollectionFileEntry } from '$lib/services/contents/collection/files';
-import { isEntryEditableAlong } from '$lib/services/contents/entry/editable';
 import { getEntryPaths } from '$lib/services/contents/entry/paths';
 import { prepareEntries } from '$lib/services/contents/file/process';
 import { getEntryFoldersByPath } from '$lib/services/contents/folders';
@@ -23,6 +21,7 @@ import {
   getCompanionFileVersions,
   readCompanionFiles,
 } from '$lib/services/workflow/companion-files';
+import { isCompanionListable } from '$lib/services/workflow/companion-listing';
 import { getUpstreamBranchName } from '$lib/services/workflow/forks';
 
 /**
@@ -59,7 +58,7 @@ const getEntryCollection = (name) => /** @type {InternalEntryCollection} */ (get
  * @returns {BaseEntryListItem} Entry file, with the collection’s folder if the path is in it.
  * @see https://github.com/sveltia/sveltia-cms/issues/1149
  */
-const assignToCollection = (file, collectionName) => {
+export const assignToCollection = (file, collectionName) => {
   if (file.folder.collectionName === collectionName) {
     return file;
   }
@@ -80,7 +79,7 @@ const assignToCollection = (file, collectionName) => {
  * @param {string} collectionName Name of the collection the entry was parsed for.
  * @returns {EntryFolderInfo | undefined} Folder of the other collection, if any.
  */
-const findOtherCollectionFolder = (entry, collectionName) => {
+export const findOtherCollectionFolder = (entry, collectionName) => {
   const otherFolders = getEntryFoldersByPath(getEntryPaths(entry)[0]).filter(
     (folder) => folder.collectionName !== collectionName,
   );
@@ -155,7 +154,7 @@ const findPublishedEntry = ({ entry, previousPaths, collectionName, fileName }) 
  * multi-file i18n structure, an entry is spread over one file per locale and only the changed ones
  * are committed, so the rest have to come from the published version. Without them the editor shows
  * the untouched locales as disabled, and an entry whose default locale file isn’t in the pull
- * request has no slug at all, because the slug is read from that file alone.
+ * request has no slug of its own, because that’s read from that file alone.
  * @param {object} args Arguments.
  * @param {Entry} args.entry Entry parsed from the pull request.
  * @param {string[]} args.previousPaths File paths the pull request renamed the entry from.
@@ -168,7 +167,7 @@ const findPublishedEntry = ({ entry, previousPaths, collectionName, fileName }) 
  * otherwise.
  * @returns {Entry} Entry with the unchanged locales merged in.
  */
-const completeEntry = ({
+export const completeEntry = ({
   entry,
   previousPaths,
   deletedPaths,
@@ -180,22 +179,25 @@ const completeEntry = ({
     return entry;
   }
 
-  // A rename commits every locale file, so the pull request’s own slug is authoritative. Otherwise
-  // the published entry is: the slug may have come from a non-default locale file, which differs
-  // from the entry’s own slug when localized slugs are in use
-  const renamed = !!previousPaths.length && !!entry.slug;
+  // The published files the pull request leaves in place
+  const publishedLocales = Object.fromEntries(
+    Object.entries(publishedEntry.locales).filter(([, { path }]) => !deletedPaths.has(path)),
+  );
+
+  // The entry’s slug is the one in the default locale. With localized slugs, a pull request can
+  // rename the file of another locale alone, whose slug mustn’t become the entry’s own
+  const defaultLocale = getCollection(collectionName)?._i18n.defaultLocale ?? '_default';
+  const keepsDefaultFile = !entry.locales[defaultLocale] && !!publishedLocales[defaultLocale];
+  // The pull request’s own slug is authoritative if it renames the entry. Otherwise the published
+  // entry is: the slug may have come from a non-default locale file here too
+  const renamed = !!previousPaths.length && !!entry.slug && !keepsDefaultFile;
 
   return {
     ...publishedEntry,
     ...entry,
     // The pull request wins for the locales it carries; the others stay as published, unless it
     // deletes their files
-    locales: {
-      ...Object.fromEntries(
-        Object.entries(publishedEntry.locales).filter(([, { path }]) => !deletedPaths.has(path)),
-      ),
-      ...entry.locales,
-    },
+    locales: { ...publishedLocales, ...entry.locales },
     slug: renamed ? entry.slug : publishedEntry.slug,
     subPath: renamed ? entry.subPath : publishedEntry.subPath,
   };
@@ -227,19 +229,13 @@ const parseCompanions = async (entryFiles, collectionName, deletedPaths) => {
   const isCreatable = (name) => getEntryCollection(name).create !== false;
 
   // Neither kind can be in a collection the CMS can’t write to, so its files aren’t parsed at all
-  const files = entryFiles.filter(({ folder, text }) => {
-    const collection = getCollection(folder.collectionName);
-
-    return (
+  const files = entryFiles.filter(
+    ({ folder, text }) =>
       folder.collectionName !== collectionName &&
-      // The companion files of an entry are part of it rather than entries of their own
-      !isCompanionCollectionName(folder.collectionName) &&
       folder.fileName === undefined &&
       text !== undefined &&
-      collection?._type === 'entry' &&
-      !isReadonly({ collection })
-    );
-  });
+      isCompanionListable(folder.collectionName),
+  );
 
   const results = await Promise.all(
     [...Map.groupBy(files, ({ folder }) => folder.collectionName)].map(
@@ -257,7 +253,7 @@ const parseCompanions = async (entryFiles, collectionName, deletedPaths) => {
               : [];
           }
 
-          if (!isEntryEditableAlong(getEntryCollection(companionCollectionName), publishedEntry)) {
+          if (!isCompanionListable(companionCollectionName, publishedEntry)) {
             return [];
           }
 

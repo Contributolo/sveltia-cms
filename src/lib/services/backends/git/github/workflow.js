@@ -7,6 +7,7 @@ import {
   isOpenAuthoringConfigured,
 } from '$lib/services/backends/git/github/fork';
 import { fetchAliasedBatch } from '$lib/services/backends/git/github/graphql';
+import { fetchPullRequestCommits } from '$lib/services/backends/git/github/pull-request-commits';
 import {
   createPullRequest,
   deleteBranch,
@@ -816,15 +817,16 @@ export const fetchMergeState = async (pullRequest) => {
     /**
      * List the files the head commit changes from the configured branch.
      * @param {string} sha Head commit.
-     * @returns {Promise<{ files: WorkflowChangedFile[], complete: boolean }>} Files, and whether
-     * the comparison listed them all.
+     * @returns {Promise<Pick<WorkflowMergeState, 'files' | 'complete' | 'mergeBaseSHA'>>} Files,
+     * whether the comparison listed them all, and the commit they’re compared with.
      */
     listChangedFiles: async (sha) => {
       const encodedBranch = encodePathSegments(/** @type {string} */ (branch));
 
-      const { files = [] } = /** @type {{ files?: Record<string, any>[] }} */ (
-        await fetchAPI(`${getRepositoryPath(repository)}/compare/${encodedBranch}...${sha}`)
-      );
+      const { files = [], merge_base_commit: mergeBase } =
+        /** @type {{ files?: Record<string, any>[], merge_base_commit?: { sha: string } }} */ (
+          await fetchAPI(`${getRepositoryPath(repository)}/compare/${encodedBranch}...${sha}`)
+        );
 
       return {
         files: await toChangedFilesWithModes(files, {
@@ -833,6 +835,7 @@ export const fetchMergeState = async (pullRequest) => {
           fetchFileModes,
         }),
         complete: files.length < MAX_COMPARE_FILES,
+        mergeBaseSHA: mergeBase?.sha,
       };
     },
   });
@@ -944,6 +947,7 @@ export default {
   fetchBranchHead,
   fetchMergeState,
   fetchUnchangedPaths,
+  fetchPullRequestCommits,
   publish,
   discard,
   createBranch,

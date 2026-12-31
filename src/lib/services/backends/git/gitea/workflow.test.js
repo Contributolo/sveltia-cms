@@ -20,6 +20,7 @@ import {
   updateForkStatus,
 } from '$lib/services/backends/git/gitea/workflow-fork';
 import { fetchAPI } from '$lib/services/backends/git/shared/api';
+import { readReviewsOnce } from '$lib/services/backends/git/shared/workflow-reads';
 import { cmsConfig } from '$lib/services/config';
 import { user } from '$lib/services/user/account.svelte';
 import { forkedRepository } from '$lib/services/workflow/open-authoring';
@@ -90,6 +91,7 @@ describe('Gitea Editorial Workflow service', () => {
       fetchBranchHead: expect.any(Function),
       fetchMergeState: expect.any(Function),
       fetchUnchangedPaths: expect.any(Function),
+      fetchPullRequestCommits: expect.any(Function),
       publish: expect.any(Function),
       discard: expect.any(Function),
       createBranch: expect.any(Function),
@@ -765,6 +767,7 @@ describe('Gitea Editorial Workflow service', () => {
 
     test('lists the files changed as of the head commit, with their modes', async () => {
       mockMergeState({
+        item: createItem({ merge_base: 'base123' }),
         lists: [
           [
             createFile('content/posts/hello.md', 'changed'),
@@ -810,6 +813,7 @@ describe('Gitea Editorial Workflow service', () => {
           { path: 'link', status: 'modified', mode: '120000' },
         ],
         complete: true,
+        mergeBaseSHA: 'base123',
       });
 
       // The folders are listed at the head commit, the root folder included
@@ -1161,6 +1165,36 @@ describe('Gitea Editorial Workflow service', () => {
         method: 'POST',
         body: { event: 'APPROVED', commit_id: 'abc', body: 'Looks good' },
       });
+    });
+
+    test.each([
+      ['an approval', 21, false],
+      ['a failed approval', 22, true],
+    ])('reads the reviews again after %s', async (_label, number, fails) => {
+      const read = vi.fn().mockResolvedValue([]);
+      // Left alone long enough for what is read to be kept
+      const updatedDate = new Date(0);
+      /**
+       * Read the reviews, unless what was read before is kept.
+       * @returns {Promise<unknown>} Reviews.
+       */
+      const readReviews = () => readReviewsOnce({ number, key: 'k', updatedDate, read });
+
+      await readReviews();
+      await readReviews();
+      expect(read).toHaveBeenCalledOnce();
+
+      const pullRequest = /** @type {any} */ ({ number, headSHA: 'abc' });
+
+      if (fails) {
+        vi.mocked(fetchAPI).mockRejectedValueOnce(new Error('refused'));
+        await expect(approve(pullRequest)).rejects.toThrow('refused');
+      } else {
+        await approve(pullRequest);
+      }
+
+      await readReviews();
+      expect(read).toHaveBeenCalledTimes(2);
     });
   });
 

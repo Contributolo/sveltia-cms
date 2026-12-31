@@ -14,6 +14,7 @@ import {
 import { externalAssetAvailability } from '$lib/services/assets/external/availability';
 import { linkedFilesService } from '$lib/services/assets/external/linked';
 import { draggedFiles } from '$lib/services/assets/state';
+import { cmsConfig } from '$lib/services/config/state';
 import { env } from '$lib/services/user/env.svelte';
 import { forkedRepository } from '$lib/services/workflow/open-authoring';
 import { createMockCloudService, createMockExternalAsset } from '$lib/test/config';
@@ -36,6 +37,7 @@ describe('AssetListItem', () => {
     externalAssets.current = undefined;
     draggedFiles.current = undefined;
     forkedRepository.current = undefined;
+    cmsConfig.current = undefined;
   });
 
   test('shows the path in place of the name while a folder service is searched', async () => {
@@ -229,5 +231,39 @@ describe('AssetListItem', () => {
 
     await expect.element(row).toBeInTheDocument();
     await expect.element(row).not.toHaveAttribute('draggable', 'true');
+  });
+
+  test('can’t drag a file when moving is turned off', async () => {
+    cmsConfig.current = /** @type {any} */ ({ asset_library: { move: false } });
+    selectedCloudService.current = createMockCloudService({ delete: vi.fn() });
+
+    await render(AssetListItem, { asset, viewType: 'list' });
+
+    const row = page.getByRole('row', { name: 'photo.png' });
+
+    await expect.element(row).toBeInTheDocument();
+    await expect.element(row).not.toHaveAttribute('draggable', 'true');
+  });
+
+  test('adds a clicked file to the selection, and lets its checkbox remove it', async () => {
+    const other = createMockExternalAsset({ fileName: 'other.png' });
+
+    await render(AssetListItem, { asset, viewType: 'list' });
+
+    const row = page.getByRole('row', { name: 'photo.png' });
+    const name = row.getByText('photo.png');
+
+    // Nothing is selected, so a click only focuses the file
+    await name.click();
+    expect(selectedExternalAssets.current).toEqual([]);
+
+    selectedExternalAssets.current = [other];
+    await name.click();
+    expect(selectedExternalAssets.current).toEqual([other, asset]);
+
+    // Removing it with the checkbox, while another is still selected, doesn’t add it back
+    await row.getByRole('checkbox').click({ force: true });
+    expect(selectedExternalAssets.current).toEqual([other]);
+    await expect.element(row.getByRole('checkbox')).not.toBeChecked();
   });
 });

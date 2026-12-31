@@ -23,11 +23,14 @@ import {
 } from '$lib/services/contents/draft/save/image-properties';
 import { getCanonicalSlug, getFillSlugOptions } from '$lib/services/contents/draft/slugs';
 import { getDraftFieldArgs, getField } from '$lib/services/contents/entry/fields';
+import { getParentKeyPath } from '$lib/services/contents/entry/key-paths';
 import { recordSitePaths } from '$lib/services/contents/entry/path-records';
+import { getFileSubPath } from '$lib/services/contents/entry/paths';
 import { refreshPermalinks } from '$lib/services/contents/entry/permalink';
 import { getSlugKey, setUrlSlug } from '$lib/services/contents/entry/slug-key';
 import { RICH_TEXT_FIELD_TYPES } from '$lib/services/contents/fields';
 import { resolveFileConfig } from '$lib/services/contents/file/config';
+import { getSlug } from '$lib/services/contents/file/process';
 import { getDraftI18nConfig } from '$lib/services/contents/i18n/config';
 import { isDuplicatedField } from '$lib/services/contents/i18n/shared-values';
 
@@ -55,19 +58,6 @@ import { isDuplicatedField } from '$lib/services/contents/i18n/shared-values';
  */
 
 /**
- * Get the sub path of a file within the collection folder.
- * @param {object} args Arguments.
- * @param {InternalEntryCollection | InternalCollectionFile} args.collection Entry collection, or
- * the collection file for a file/singleton collection, which is what holds the file configuration
- * in that case.
- * @param {string} args.path File path.
- * @param {string} args.fallback Sub path to fall back to if the path can’t be parsed.
- * @returns {string} Sub path.
- */
-const getSubPath = ({ collection: { _file }, path, fallback }) =>
-  _file.fullPathRegEx ? (path.match(_file.fullPathRegEx)?.groups?.subPath ?? fallback) : fallback;
-
-/**
  * Get the canonical slug for an entry in a collection with nested entries, where an entry is
  * identified by its path within the collection folder rather than by a bare slug. Linking the
  * localized files by the slug alone would take two entries with the same slug in different folders
@@ -89,7 +79,7 @@ const getNestedCanonicalSlug = ({ draft, slugs: { defaultLocaleSlug, localizedSl
 
   const path = createEntryPath({ draft, locale: defaultLocale, slug: defaultLocaleSlug });
 
-  const subPath = getSubPath({
+  const subPath = getFileSubPath({
     collection: /** @type {InternalEntryCollection} */ (collection),
     path,
     fallback: defaultLocaleSlug,
@@ -240,7 +230,7 @@ const trimValue = ({ getFieldArgs, content, keyPath, value }) => {
   const field = getField({ ...fieldArgs, keyPath });
   // A Code field that saves the language too stores the code below its own key path, e.g.
   // `code.code`, which no field configuration describes
-  const parentKeyPath = keyPath.split('.').slice(0, -1).join('.');
+  const parentKeyPath = getParentKeyPath(keyPath);
 
   const fieldType = field
     ? (field.widget ?? 'string')
@@ -653,6 +643,8 @@ export const prepareSavingEntryData = async ({ draft, ...args }) => {
  * has been taken already.
  * @param {EntryAssetMovePlan} [args.assetMovePlan] Plan of the assets moved along with an entry
  * with companion files. It’s worked out from the entry itself by default.
+ * @param {(entry: Entry) => Entry} [args.updateLinks] Function updating the links in the entry to
+ * the pages that go to another URL with the save.
  * @returns {Promise<{ savingEntry: Entry, savingAssets: Asset[], changes: FileChange[],
  * updatedByHooks: boolean }>} Saving entry, assets and file changes, and whether the event hooks
  * have updated the content.
@@ -669,6 +661,7 @@ export const createSavingEntryData = async ({
   priorSavingAssets,
   prepared,
   assetMovePlan,
+  updateLinks = (entry) => entry,
 }) => {
   const { id, collection, collectionFile } = draft;
   const { defaultLocaleSlug } = slugs;
@@ -687,17 +680,24 @@ export const createSavingEntryData = async ({
     Object.values(localizedEntryMap).find(({ content }) => content) ??
     Object.values(localizedEntryMap)[0];
 
-  const subPath = getSubPath({ collection: entryCollection, path, fallback: defaultLocaleSlug });
+  const subPath = getFileSubPath({
+    collection: entryCollection,
+    path,
+    fallback: defaultLocaleSlug,
+  });
+
   // In a collection with nested entries, an entry is identified by its path within the collection
   // folder rather than by a file name, so that’s also the slug the entry gets when it’s read back
-  // from the repository. Use it here as well, or the entry saved in this session would differ from
-  // the same entry after a reload.
+  // from the repository, unless its `path` option has the slug along with other segments. Use it
+  // here as well, or the entry saved in this session would differ from the same entry after a
+  // reload, and so would the references to an entry being renamed.
   const nested = hasNestedEntries(collection);
+  const { subPath: subPathTemplate } = entryCollection._file;
 
   /** @type {Entry} */
   let savingEntry = {
     id,
-    slug: nested ? subPath : defaultLocaleSlug,
+    slug: nested ? getSlug({ subPath, subPathTemplate }) : defaultLocaleSlug,
     subPath,
     // An entry stored in a file with the other entries keeps its position, while a new one gets
     // one once the file is saved
@@ -710,10 +710,13 @@ export const createSavingEntryData = async ({
         nested
           ? {
               ...localizedEntry,
-              slug: getSubPath({
-                collection: entryCollection,
-                path: localizedEntry.path,
-                fallback: defaultLocaleSlug,
+              slug: getSlug({
+                subPath: getFileSubPath({
+                  collection: entryCollection,
+                  path: localizedEntry.path,
+                  fallback: defaultLocaleSlug,
+                }),
+                subPathTemplate,
               }),
             }
           : localizedEntry,
@@ -760,6 +763,14 @@ export const createSavingEntryData = async ({
     });
   }
 
+  // A hook updating the entry replaces the content of the locales
+  const updatedByHooks = Object.values(savingEntry.locales).some(
+    ({ content }, index) => content !== contentsBeforeHooks[index],
+  );
+
+  // A hook can also change the entry’s path on the live site
+  savingEntry = updateLinks(savingEntry);
+
   changes.push(
     ...(await buildEntryFileChanges({
       draft,
@@ -782,11 +793,6 @@ export const createSavingEntryData = async ({
     })),
   );
 
-  // A hook updating the entry replaces the content of the locales
-  const updatedByHooks = Object.values(savingEntry.locales).some(
-    ({ content }, index) => content !== contentsBeforeHooks[index],
-  );
-
   return { savingEntry, savingAssets, changes, updatedByHooks };
 };
 
@@ -795,21 +801,23 @@ export const createSavingEntryData = async ({
  * it: call the `preSave` event hooks, and the `prePublish` ones if the commit publishes it, which
  * are held back until then, so they don’t run for an entry that is discarded along with the draft.
  * The images in the entry whose files are replaced in another entry of the commit are updated as
- * well. If any of this updates the entry, its file changes are built again from the updated
- * content, each the same way as before: created for a new entry, and updated for an existing one;
- * the other changes, like the assets uploaded with the entry, are kept.
- * The pending entry itself is left as is, so a retry after a failed commit starts over from it.
+ * well, and so are the links to the pages that go to another URL with the commit. If any of this
+ * updates the entry, its file changes are built again from the updated content, each the same way
+ * as before: created for a new entry, and updated for an existing one; the other changes, like the
+ * assets uploaded with the entry, are kept. The pending entry itself is left as is, so a retry
+ * after a failed commit starts over from it.
  * @param {PendingEntry} pendingEntry Pending entry.
  * @param {object} [options] Options.
  * @param {ImageReplacement[]} [options.otherReplacements] Images replaced in the other entries of
  * the commit.
  * @param {boolean} [options.directPublish] Whether the commit publishes the entry straight to the
  * configured branch.
+ * @param {(entry: Entry) => Entry} [options.updateLinks] Function updating the links in the entry.
  * @returns {Promise<PendingEntry>} Pending entry to commit.
  */
 export const preparePendingEntryCommit = async (
   pendingEntry,
-  { otherReplacements = [], directPublish = false } = {},
+  { otherReplacements = [], directPublish = false, updateLinks = (entry) => entry } = {},
 ) => {
   const { collectionName, entry, changes, baseEntry } = pendingEntry;
 
@@ -825,7 +833,7 @@ export const preparePendingEntryCommit = async (
   const collection = /** @type {InternalEntryCollection} */ (getCollection(collectionName));
 
   /** @type {Entry} */
-  const savingEntry = {
+  let savingEntry = {
     ...entry,
     locales: Object.fromEntries(
       Object.entries(locales).map(([locale, localizedEntry]) => [locale, { ...localizedEntry }]),
@@ -833,6 +841,7 @@ export const preparePendingEntryCommit = async (
   };
 
   await callBeforeCommitHooks({ directPublish, entry: savingEntry, collection, isNew });
+  savingEntry = updateLinks(savingEntry);
 
   // A hook updating the entry replaces the content of the locales
   const updated = Object.entries(savingEntry.locales).some(

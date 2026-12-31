@@ -1,7 +1,7 @@
-import { sanitize } from 'isomorphic-dompurify';
 import { Marked } from 'marked';
 
 import { getOrCreateBounded } from '$lib/services/utils/cache';
+import { sanitizeToBody } from '$lib/services/utils/sanitize';
 
 /**
  * Elements the rendered Markdown can have: what GitHub-flavoured Markdown produces, short of raw
@@ -75,10 +75,11 @@ const isAbsoluteWebURL = (url) => /^\s*https?:\/\//i.test(url) && URL.canParse(u
  */
 const renderBody = (markdown) => {
   const html = /** @type {string} */ (markdownParser.parse(markdown));
+  const body = sanitizeToBody(html, { ALLOWED_TAGS, ALLOWED_ATTR });
 
-  const body = /** @type {HTMLElement} */ (
-    /** @type {unknown} */ (sanitize(html, { ALLOWED_TAGS, ALLOWED_ATTR, RETURN_DOM: true }))
-  );
+  if (!body) {
+    return '';
+  }
 
   // A relative URL would open the CMS itself, with parameters of the author’s choice, so only the
   // text of such a link is kept

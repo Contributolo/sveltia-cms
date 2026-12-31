@@ -17,6 +17,7 @@ import {
   usesCurrentTime,
 } from '$lib/services/contents/collection/view/conditions';
 import { isFieldRequired } from '$lib/services/contents/entry/fields';
+import { getParentKeyPath } from '$lib/services/contents/entry/key-paths';
 import {
   getConditionRules,
   getConditionShapeError,
@@ -75,6 +76,8 @@ import { isPlainObject } from '$lib/services/utils/object';
  * being checked, to detect a cycle, and whether one has been met.
  * @property {Map<FieldKeyPath, boolean>} [cache] Results per field, which can only be given while
  * the values don’t change.
+ * @property {{ usesCurrentTime?: boolean }} [flags] Object to be told that a result depends on the
+ * current time, so it can change while the values don’t.
  */
 
 /**
@@ -344,7 +347,7 @@ const isShownAsOff = (context, { field, keyPath }) => {
     return false;
   }
 
-  const parentKeyPath = keyPath.split('.').slice(0, -1).join('.');
+  const parentKeyPath = getParentKeyPath(keyPath);
 
   if (!parentKeyPath) {
     return true;
@@ -363,10 +366,11 @@ const isShownAsOff = (context, { field, keyPath }) => {
  * @param {DateTimeField | undefined} dateFieldConfig DateTime field configuration, if the target is
  * a DateTime field.
  * @param {InternalLocaleCode | undefined} locale Locale.
+ * @param {ConditionContext['flags']} flags See {@link ConditionContext}.
  * @returns {ReturnType<typeof prepareConditions>[]} Prepared conditions, all of which have to
  * match.
  */
-const prepareRule = (rule, dateFieldConfig, locale) => {
+const prepareRule = (rule, dateFieldConfig, locale, flags) => {
   const cached = preparedRuleCache.get(rule);
 
   if (cached && cached.locale === locale && cached.dateFieldConfig === dateFieldConfig) {
@@ -384,6 +388,8 @@ const prepareRule = (rule, dateFieldConfig, locale) => {
 
   if (!list.some(usesCurrentTime)) {
     preparedRuleCache.set(rule, { locale, dateFieldConfig, prepared });
+  } else if (flags) {
+    flags.usesCurrentTime = true;
   }
 
   return prepared;
@@ -429,7 +435,7 @@ const evaluateRule = (context, node, rule) => {
     });
   }
 
-  return prepareRule(rule, dateFieldConfig, context.locale).every((conditions) =>
+  return prepareRule(rule, dateFieldConfig, context.locale, context.flags).every((conditions) =>
     matchesConditions({ rawValue, conditions }),
   );
 };

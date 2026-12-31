@@ -20,7 +20,10 @@ vi.mock('$lib/services/contents/draft/conditions', () => ({ getVisibleValueSnaps
 vi.mock('$lib/services/contents/draft/pending-entries', () => ({
   getReferencedPendingEntrySet: vi.fn(({ pendingEntries }) => new Set(pendingEntries.slice(0, 1))),
 }));
-vi.mock('$lib/services/contents/draft/save/moved-folders', () => ({ getMovedFolders: vi.fn() }));
+vi.mock('$lib/services/contents/draft/save/moved-folders', async (importOriginal) => ({
+  ...(await importOriginal()),
+  getMovedFolders: vi.fn(),
+}));
 vi.mock('$lib/services/contents/draft/save/changes', () => ({ createSavingEntryData: vi.fn() }));
 vi.mock('$lib/services/contents/draft/slugs', () => ({ getSlugs: vi.fn(() => ({})) }));
 vi.mock('$lib/services/contents/entry/site-path', () => ({ getSitePath: vi.fn() }));
@@ -131,13 +134,17 @@ describe('getPreviewData()', () => {
 
     const pendingEntries = [
       {
+        entry: { id: 'new' },
         changes: [
           { action: 'create', path: 'authors/new.md', data: 'name: New' },
           { action: 'create', path: 'authors/b.png', data: image },
         ],
       },
       // Not referenced
-      { changes: [{ action: 'create', path: 'authors/other.md', data: 'name: Other' }] },
+      {
+        entry: { id: 'other' },
+        changes: [{ action: 'create', path: 'authors/other.md', data: 'name: Other' }],
+      },
     ];
 
     const { files, assets } = await getPreviewData({

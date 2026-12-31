@@ -8,6 +8,11 @@ import {
 import { backendName } from '$lib/services/backends';
 import { repository } from '$lib/services/backends/git/github/repository';
 import { getCollection } from '$lib/services/contents/collection';
+import { setHeldValue } from '$lib/services/contents/draft/held-values';
+import {
+  exitPreviewFullscreen,
+  fullscreenPaneId,
+} from '$lib/services/contents/editor/preview-fullscreen.svelte';
 import { entryEditorSettings } from '$lib/services/contents/editor/settings';
 import { deployPollTimedOut } from '$lib/services/deployments';
 import { recheckDeployments } from '$lib/services/deployments/poll';
@@ -175,6 +180,18 @@ describe('PaneHeader', () => {
     await expect.poll(() => draft.currentValues.en.title).toBe('Hello');
   });
 
+  test('can revert a change held back by the rich text editor', async () => {
+    const { draft } = await renderHeader();
+
+    setHeldValue({ draft, locale: 'en', keyPath: 'title', value: 'Hi' });
+
+    const menu = await openMenu();
+
+    await menu.getByRole('menuitem', { name: 'Revert Changes' }).click();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Revert Changes' }).click();
+    await expect.poll(() => draft.heldValues).toEqual({ en: {} });
+  });
+
   test('disables and reenables a locale', async () => {
     const { draft } = await renderHeader({
       thisPane: createRawState({ mode: 'edit', locale: 'fr' }),
@@ -215,6 +232,30 @@ describe('PaneHeader', () => {
     expect(draft.currentLocales.fr).toBe(true);
     // The translatable field starts empty rather than duplicated from the default locale
     expect(draft.currentValues.fr).toEqual({ title: '' });
+  });
+
+  test('has a button for the fullscreen mode of a preview pane', async () => {
+    exitPreviewFullscreen();
+    await renderHeader({
+      thisPane: createRawState({ mode: 'preview', locale: 'en' }),
+      thatPane: createRawState({ mode: 'edit', locale: 'en' }),
+    });
+
+    await page.getByRole('button', { name: 'Enter Fullscreen' }).click();
+    expect(fullscreenPaneId.current).toBe('pane-1-header');
+    await page.getByRole('button', { name: 'Exit Fullscreen' }).click();
+    expect(fullscreenPaneId.current).toBeUndefined();
+  });
+
+  test.each([
+    ['an edit pane', { mode: 'edit', locale: 'en' }, false],
+    ['a disabled locale', { mode: 'preview', locale: 'de' }, false],
+    ['a small screen', { mode: 'preview', locale: 'en' }, true],
+  ])('has no fullscreen button for %s', async (_name, pane, small) => {
+    env.isSmallScreen = small;
+    await renderHeader({ thisPane: createRawState(pane) });
+    await expect.element(page.getByRole('toolbar')).toBeInTheDocument();
+    expect(page.getByRole('button', { name: 'Enter Fullscreen' }).elements()).toHaveLength(0);
   });
 
   test('links to the entry on the live site', async () => {

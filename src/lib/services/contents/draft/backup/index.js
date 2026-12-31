@@ -31,6 +31,11 @@ import { createDeepState, getSnapshot } from '$lib/services/utils/state.svelte';
  */
 let backupTimeout = 0;
 /**
+ * Draft whose backup is scheduled by {@link scheduleBackup}.
+ * @type {EntryDraft | undefined}
+ */
+let scheduledDraft;
+/**
  * Incremented as each draft is checked for a backup by {@link restoreBackupIfNeeded}, so only the
  * latest check can ask about its backup, even if an earlier one is slower to look it up.
  */
@@ -107,6 +112,19 @@ export const saveBackup = async (draft) => {
     return;
   }
 
+  /** @type {boolean | undefined} */
+  let modified;
+
+  /**
+   * Check, once, whether the draft has been modified.
+   * @returns {boolean} Result.
+   */
+  const isModified = () => {
+    modified ??= isEntryModified(draft);
+
+    return modified;
+  };
+
   // Nothing is backed up, or deleted, while the draft is read-only, e.g. while the user is asked
   // whether to restore a backup, which a click in the editor mustn’t delete. The exception is
   // someone else taking over the entry, which makes the draft read-only, but the changes made until
@@ -114,7 +132,7 @@ export const saveBackup = async (draft) => {
   // editing keeps the backup of earlier changes until it can be edited again
   if (
     isDraftLockedByOthers(draft)
-      ? !!draft.restorePending || isDraftConfigReadonly(draft) || !isEntryModified(draft)
+      ? !!draft.restorePending || isDraftConfigReadonly(draft) || !isModified()
       : isDraftReadonly(draft)
   ) {
     return;
@@ -123,7 +141,7 @@ export const saveBackup = async (draft) => {
   const { collectionName, isNew, originalEntry, pendingEntries = [] } = draft;
   const slug = getBackupSlug(draft);
 
-  if (isEntryModified(draft)) {
+  if (isModified()) {
     const companionFiles = getCompanionBackups(draft);
 
     /** @type {EntryDraftBackup} */
@@ -288,6 +306,26 @@ export const resetBackupToastState = () => {
  */
 export const cancelBackup = () => {
   globalThis.clearTimeout(backupTimeout);
+  scheduledDraft = undefined;
+};
+
+/**
+ * Make the backup scheduled by {@link scheduleBackup} now, if any, as the session is about to end,
+ * after which there would be nowhere to store it. The store is taken before anything is awaited.
+ */
+export const flushBackup = async () => {
+  const draft = scheduledDraft;
+
+  cancelBackup();
+
+  if (draft) {
+    try {
+      await saveBackup(draft);
+    } catch (ex) {
+      // eslint-disable-next-line no-console
+      console.error('Failed to back up the draft.', ex);
+    }
+  }
 };
 
 /**
@@ -300,7 +338,9 @@ export const scheduleBackup = (draft) => {
   cancelBackup();
 
   if (draft && isBackupAvailable()) {
+    scheduledDraft = draft;
     backupTimeout = globalThis.setTimeout(() => {
+      scheduledDraft = undefined;
       saveBackup(draft);
     }, 500);
   }

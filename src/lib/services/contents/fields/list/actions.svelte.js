@@ -1,8 +1,10 @@
 import { _ } from '@sveltia/i18n';
 import { sleep } from '@sveltia/utils/misc';
 
+import { getRemovedHeldValues, restoreHeldValues } from '$lib/services/contents/draft/held-values';
 import { updateListFieldForLocales } from '$lib/services/contents/draft/update/list';
 import { isExpanded, syncExpanderStates } from '$lib/services/contents/editor/fields';
+import { awaitPendingFieldUpdates } from '$lib/services/contents/editor/pending';
 import {
   getStickyToolbarBottom,
   scrollToAddedListItem,
@@ -32,6 +34,11 @@ import {
   getItemFieldGroupSelections,
   getNestedExpanderStates,
 } from '$lib/services/contents/fields/list/removed-items';
+import {
+  getListLocales,
+  isSharedList,
+  sortDraftList,
+} from '$lib/services/contents/fields/list/sort-draft';
 import { getInheritedI18nOption } from '$lib/services/contents/i18n/shared-values';
 
 /**
@@ -83,6 +90,8 @@ import { getInheritedI18nOption } from '$lib/services/contents/i18n/shared-value
  * @property {(removedItem: RemovedListItem) => Promise<void> | undefined} restoreItem Restore a
  * removed item.
  * @property {(from: number, to: number) => void} moveItem Move an item to another position.
+ * @property {() => Promise<void> | undefined} sortItems Sort the items of a list with the `sort_by`
+ * option, once the focus has left it.
  */
 
 /**
@@ -500,6 +509,7 @@ export const createListActions = ({
         id,
         index,
         values,
+        heldValues: getRemovedHeldValues(draft, `${keyPath}.${index}`),
         expanded: isExpanded(draft, `${keyPath}.${index}`),
         nestedExpanderStates: getNestedExpanderStates(draft.expanderStates._, keyPath, index),
         fieldGroupSelections: getItemFieldGroupSelections(
@@ -532,7 +542,7 @@ export const createListActions = ({
      */
     async (
       draft,
-      { id, index, values, expanded, nestedExpanderStates, fieldGroupSelections = [] },
+      { id, index, values, heldValues, expanded, nestedExpanderStates, fieldGroupSelections = [] },
     ) => {
       const options = getMutationOptions();
       const { keyPath } = options;
@@ -546,6 +556,13 @@ export const createListActions = ({
             { ...options, index, item: values[targetLocale], expanded },
           );
         }
+      });
+
+      restoreHeldValues({
+        draft,
+        keyPath: `${keyPath}.${index}`,
+        heldValues,
+        locales: Object.keys(values),
       });
 
       fieldGroupSelections.forEach(([suffix, selection]) => {
@@ -584,6 +601,59 @@ export const createListActions = ({
     },
   );
 
+  const sortItems = withDraft(
+    /**
+     * Sort the items of a list with the `sort_by` option, once the focus has left it.
+     * @param {EntryDraft} draft Entry draft.
+     */
+    async (draft) => {
+      const { locale: initialLocale, fieldConfig } = getListState();
+
+      if (!fieldConfig.sort_by) {
+        return;
+      }
+
+      // A field in an item may still hold a change, e.g. an image being processed in a rich text
+      // editor, which would be lost or go to another item if the items were moved now
+      await awaitPendingFieldUpdates();
+
+      const { locale, keyPath } = getListState();
+      const listElement = getListElement();
+
+      // Leave sorting to the save if the editor has been closed or switched to another locale, or
+      // the focus is back in the list in the meantime, or if removed items are shown in the list,
+      // as they would end up out of place
+      if (
+        entryDraft.current !== draft ||
+        locale !== initialLocale ||
+        !listElement ||
+        listElement.contains(document.activeElement) ||
+        removedItems.shown.length
+      ) {
+        return;
+      }
+
+      const shared =
+        !inEditorComponent &&
+        isSharedList({
+          fieldConfig,
+          getFieldArgs: getDraftFieldArgs(draft, {
+            keyPath,
+            valueMap: draft[valueStoreKey][locale],
+          }),
+        });
+
+      sortDraftList({
+        draft,
+        valueStoreKey,
+        keyPath,
+        fieldConfig,
+        locales: shared ? getListLocales({ draft, valueStoreKey, keyPath, locale }) : [locale],
+        shared,
+      });
+    },
+  );
+
   return {
     /**
      * The index of the item being added.
@@ -601,5 +671,6 @@ export const createListActions = ({
     removeItem,
     restoreItem,
     moveItem,
+    sortItems,
   };
 };

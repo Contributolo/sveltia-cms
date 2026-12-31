@@ -92,7 +92,7 @@ vi.mock('$lib/services/deployments/resolve');
 vi.mock('$lib/services/workflow/deploy');
 vi.mock('$lib/services/workflow/merge-checks', () => ({
   checkReviewedHead: vi.fn(),
-  verifyMergeState: vi.fn(),
+  findRefusedPaths: vi.fn(async () => []),
 }));
 vi.mock('$lib/services/workflow/assets', async (importOriginal) => ({
   ...(await importOriginal()),
@@ -933,6 +933,12 @@ describe('workflow/removal', () => {
       vi.mocked(planCascadeDelete).mockReturnValue({
         targets: [{ entry: rewrittenPost, collection }],
         blockers: [],
+      });
+      workflowService.fetchMergeState.mockResolvedValueOnce({
+        headSHA: 'abc',
+        onConfiguredBranches: true,
+        files: /** @type {any} */ ([{ path: 'content/posts/post-1.md', status: 'modified' }]),
+        complete: true,
       });
 
       await publishWorkflowEntry(unpublishedEntry);

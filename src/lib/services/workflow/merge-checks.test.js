@@ -10,6 +10,8 @@ import { buildNestedMoveChanges } from '$lib/services/contents/collection/nested
 import { getMovedFolders } from '$lib/services/contents/draft/save/moved-folders';
 import { getEntryRelativeAssets } from '$lib/services/contents/entry/assets';
 import { buildTargetChanges } from '$lib/services/contents/entry/cascade';
+import { getRelocations } from '$lib/services/contents/entry/links/relocations';
+import { collectLinkTargets, createLinkUpdater } from '$lib/services/contents/entry/links/update';
 import { planCascadeDelete } from '$lib/services/contents/entry/relations/cascade/delete';
 import { collectRenameTargets } from '$lib/services/contents/entry/relations/cascade/update';
 import { allUnpublishedEntries } from '$lib/services/workflow';
@@ -117,6 +119,22 @@ vi.mock('$lib/services/contents/entry/relations/cascade/delete', () => ({
 }));
 vi.mock('$lib/services/contents/entry/relations/cascade/update', () => ({
   collectRenameTargets: vi.fn(() => []),
+}));
+vi.mock('$lib/services/contents/entry/links/relocations', () => ({
+  getRelocations: vi.fn(() => []),
+}));
+vi.mock('$lib/services/contents/entry/links/update', () => ({
+  // No URL changes unless a test says so
+  createLinkUpdater: vi.fn(() => ({
+    active: false,
+    /**
+     * Keep an entry as is.
+     * @param {any} entry Entry.
+     * @returns {any} Entry.
+     */
+    update: (entry) => entry,
+  })),
+  collectLinkTargets: vi.fn(() => []),
 }));
 
 /**
@@ -765,6 +783,7 @@ describe('workflow/merge-checks', () => {
       });
       expect(buildTargetChanges).toHaveBeenCalledWith({
         targets: [{ entry: home }, { entry: team }],
+        dryRun: true,
       });
       expect(collectRenameTargets).not.toHaveBeenCalled();
       allUnpublishedEntries.current = [];
@@ -872,10 +891,82 @@ describe('workflow/merge-checks', () => {
         );
 
       expect(await check('with alias')).toEqual([]);
-      // The second form isn’t worked out when the current one matches
-      expect(buildTargetChanges).toHaveBeenCalledTimes(1);
+      // The second form isn’t worked out when the current one matches. The one form builds the
+      // referencing entries and then the linking ones
+      expect(buildTargetChanges).toHaveBeenCalledTimes(2);
       expect(await check('without')).toEqual([]);
       expect(await check('edited')).toEqual([path]);
+
+      vi.mocked(buildTargetChanges).mockImplementation(defaultMock);
+      vi.mocked(collectRenameTargets).mockReturnValue([]);
+    });
+
+    test('accepts a pull request saved without the component references updated', async () => {
+      const home = createPublishedEntry('home', ['content/pages/home.md']);
+      const card = createPublishedEntry('card', ['content/pages/card.md']);
+      const paths = ['content/pages/home.md', 'content/pages/card.md'];
+
+      const changes = /** @type {any[]} */ (
+        paths.map((path) => ({ path, status: 'modified', mode }))
+      );
+
+      mockPublishedEntries([createPublishedEntry('hello', ['content/posts/hello.md'])]);
+
+      // The card page only holds a reference made by an editor component
+      /**
+       * Get the targets, leaving out the components when asked to.
+       * @param {any} args Arguments.
+       * @returns {any[]} Targets.
+       */
+      const getTargets = ({ components }) =>
+        components === false
+          ? [{ entry: home, form: 'plain' }]
+          : [
+              { entry: home, form: 'full' },
+              { entry: card, form: 'full' },
+            ];
+
+      vi.mocked(collectRenameTargets).mockImplementation(getTargets);
+
+      const defaultMock = /** @type {any} */ (
+        vi.mocked(buildTargetChanges).getMockImplementation()
+      );
+
+      vi.mocked(buildTargetChanges).mockImplementation(
+        async ({ targets, recordRedirects = true }) => ({
+          changes: targets.map((/** @type {any} */ { entry: target, form }) => ({
+            action: 'update',
+            path: target.locales.l0.path,
+            data: `${form} ${recordRedirects}`,
+          })),
+          savingEntries: [],
+        }),
+      );
+
+      /**
+       * Check the changes of a pull request holding the given texts.
+       * @param {string[]} texts File texts.
+       * @returns {Promise<string[]>} Unexpected changes.
+       */
+      const check = (texts) =>
+        findUnexpectedChanges(
+          createEntry({
+            slug: 'hello-world',
+            subPath: 'hello-world',
+            paths: ['content/posts/hello-world.md'],
+            previousPaths: ['content/posts/hello.md'],
+            files: texts.map((text, index) => ({ path: paths[index], text })),
+          }),
+          changes.slice(0, texts.length),
+        );
+
+      expect(await check(['full true', 'full true'])).toEqual([]);
+      expect(await check(['plain true'])).toEqual([]);
+      expect(await check(['plain false'])).toEqual([]);
+      expect(await check(['full false'])).toEqual([]);
+      expect(await check(['edited'])).toEqual([paths[0]]);
+      // The card page can only hold the rewrite of its component
+      expect(await check(['plain true', 'plain true'])).toEqual([paths[1]]);
 
       vi.mocked(buildTargetChanges).mockImplementation(defaultMock);
       vi.mocked(collectRenameTargets).mockReturnValue([]);
@@ -1066,6 +1157,9 @@ describe('workflow/merge-checks', () => {
         collection: { name: 'pages' },
         originalEntry: published,
         savingEntry: entry,
+        updateEntry: expect.any(Function),
+        updatedEntries: undefined,
+        dryRun: true,
       });
 
       // A descendant edited on the way isn’t moved as the CMS moves it
@@ -1082,6 +1176,52 @@ describe('workflow/merge-checks', () => {
       vi.mocked(buildNestedMoveChanges).mockResolvedValue(
         /** @type {any} */ ({ changes: [], savingEntries: [] }),
       );
+    });
+
+    test('accepts an entry moved along by an earlier version without its references updated', async () => {
+      const path = 'content/pages/company/team/index.md';
+      const previousPath = 'content/pages/about/team/index.md';
+
+      mockPublishedEntries([
+        createPublishedEntry('about', ['content/pages/about/index.md'], 'about/index'),
+      ]);
+      vi.mocked(buildNestedMoveChanges).mockImplementation(
+        async ({ updatedEntries, recordRedirects = true }) => ({
+          changes: /** @type {any[]} */ ([
+            {
+              action: 'move',
+              path,
+              previousPath,
+              data: `${updatedEntries ? 'old' : 'new'} ${recordRedirects}`,
+            },
+          ]),
+          savingEntries: [],
+        }),
+      );
+
+      /**
+       * Check the changes of a pull request holding the given text.
+       * @param {string} text File text.
+       * @returns {Promise<string[]>} Unexpected changes.
+       */
+      const check = (text) =>
+        findUnexpectedChanges(
+          createEntry({
+            collectionName: 'pages',
+            paths: ['content/pages/company/index.md'],
+            subPath: 'company/index',
+            previousPaths: ['content/pages/about/index.md'],
+            files: [{ path, text }],
+          }),
+          /** @type {any[]} */ ([{ path, status: 'renamed', mode, previousPath }]),
+        );
+
+      expect(await check('new true')).toEqual([]);
+      expect(await check('old true')).toEqual([]);
+      expect(await check('old false')).toEqual([]);
+      expect(await check('edited')).toEqual([path]);
+
+      vi.mocked(buildNestedMoveChanges).mockResolvedValue({ changes: [], savingEntries: [] });
     });
 
     test('tells the moved entry from its descendants after a reload', async () => {
@@ -1254,6 +1394,112 @@ describe('workflow/merge-checks', () => {
           { path: 'content/posts/hello.md', status: 'modified', mode },
         ]),
       ).toEqual([]);
+    });
+  });
+
+  describe('links to a page whose URL changes', () => {
+    const published = createPublishedEntry('hello', ['content/posts/hello.md']);
+    const home = createPublishedEntry('home', ['content/pages/home.md']);
+    const path = 'content/pages/home.md';
+    const changes = /** @type {any[]} */ ([{ path, status: 'modified', mode }]);
+
+    /**
+     * Create the entry with the linking file on its branch.
+     * @param {object} [args] Arguments for `createEntry()`.
+     * @returns {any} Entry.
+     */
+    const createRenamedEntry = (args = {}) =>
+      createEntry({
+        previousPaths: ['content/posts/hello.md'],
+        files: [{ path, text: `rewritten ${path}` }],
+        ...args,
+      });
+
+    test('allows the files of the entries with their links updated', async () => {
+      mockPublishedEntries([published]);
+      vi.mocked(collectLinkTargets).mockReturnValueOnce(/** @type {any} */ ([{ entry: home }]));
+
+      const entry = createRenamedEntry();
+
+      expect(await findUnexpectedChanges(entry, changes)).toEqual([]);
+      expect(getRelocations).toHaveBeenCalledExactlyOnceWith({
+        collection: { name: 'posts' },
+        collectionFile: undefined,
+        originalEntry: published,
+        savingEntry: entry,
+      });
+      expect(collectLinkTargets).toHaveBeenCalledExactlyOnceWith({
+        links: expect.anything(),
+        collection: { name: 'posts' },
+        originalEntry: published,
+        excludeIds: [],
+      });
+    });
+
+    test('updates the links in the entries written for another reason', async () => {
+      const referrer = createPublishedEntry('referrer', ['content/pages/referrer.md']);
+      const moved = createPublishedEntry('moved', ['content/pages/moved.md']);
+      const update = vi.fn((/** @type {any} */ entry) => ({ ...entry, linked: true }));
+
+      mockPublishedEntries([published]);
+      vi.mocked(createLinkUpdater).mockReturnValueOnce(
+        /** @type {any} */ ({ active: true, update }),
+      );
+      vi.mocked(collectRenameTargets).mockReturnValueOnce(
+        /** @type {any} */ ([{ entry: referrer }]),
+      );
+      vi.mocked(buildNestedMoveChanges).mockImplementationOnce(async ({ updateEntry }) => ({
+        changes: [],
+        savingEntries: [await /** @type {any} */ (updateEntry)(moved)],
+      }));
+
+      await findUnexpectedChanges(
+        createEntry({
+          collectionName: 'pages',
+          paths: ['content/pages/company/index.md'],
+          subPath: 'company/index',
+          previousPaths: ['content/posts/hello.md'],
+        }),
+        [],
+      );
+
+      expect(update).toHaveBeenCalledWith(referrer);
+      expect(update).toHaveBeenCalledWith(moved);
+      expect(buildTargetChanges).toHaveBeenCalledWith(
+        expect.objectContaining({ targets: [{ entry: { ...referrer, linked: true } }] }),
+      );
+      // Neither is written twice
+      expect(collectLinkTargets).toHaveBeenCalledWith(
+        expect.objectContaining({ excludeIds: ['referrer', 'moved'] }),
+      );
+    });
+
+    test('accepts a pull request saved without the links updated', async () => {
+      mockPublishedEntries([published]);
+      vi.mocked(collectLinkTargets).mockReturnValueOnce(/** @type {any} */ ([{ entry: home }]));
+
+      const entry = createRenamedEntry({ files: [{ path, text: 'old' }] });
+
+      // Neither form matches the file, so all of them are built, all but the first without links
+      expect(await findUnexpectedChanges(entry, changes)).toEqual([path]);
+      expect(getRelocations).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(createLinkUpdater).mock.calls).toEqual([[[]], [[]], [[]], [[]], [[]]]);
+    });
+
+    test('looks for no link with a deletion', async () => {
+      mockPublishedEntries([published]);
+
+      await findUnexpectedChanges(createRenamedEntry({ status: 'pending_deletion' }), changes);
+
+      expect(getRelocations).not.toHaveBeenCalled();
+    });
+
+    test('looks for no link without a published version', async () => {
+      mockPublishedEntries([]);
+
+      await findUnexpectedChanges(createEntry(), changes);
+
+      expect(collectLinkTargets).not.toHaveBeenCalled();
     });
   });
 

@@ -50,6 +50,7 @@
     afterPendingFieldUpdates,
     awaitPendingFieldUpdates,
   } from '$lib/services/contents/editor/pending';
+  import { fullscreenPaneId } from '$lib/services/contents/editor/preview-fullscreen.svelte';
   import { getCollectionPath } from '$lib/services/contents/editor/route';
   import { entryEditorSettings } from '$lib/services/contents/editor/settings';
   import { createVisitedTabs } from '$lib/services/contents/editor/visited-tabs';
@@ -299,7 +300,12 @@
       return;
     }
 
-    if (event.data?.type === 'highlight-editor-field' && event.data.payload) {
+    // In fullscreen mode, a field clicked in the preview is ignored, as the Edit Pane is behind it
+    if (
+      event.data?.type === 'highlight-editor-field' &&
+      event.data.payload &&
+      !fullscreenPaneId.current
+    ) {
       revealRequestedField(event.data.payload);
     }
   };
@@ -343,6 +349,7 @@
       // Depend on everything that goes into a backup, in every file of the entry
       getFileDrafts(draft).forEach(({ draft: fileDraft }) => {
         Object.values(fileDraft.currentValues).forEach(getValueMapVersion);
+        void $state.snapshot(fileDraft.heldValues);
         void $state.snapshot(fileDraft.currentLocales);
         // The files map holds `File` objects, which can’t be snapshotted; a file can be replaced
         Object.values(fileDraft.files).forEach(({ file }) => void file);
@@ -541,6 +548,7 @@
                         secondPane={stores.second}
                         paneStateKey={getPaneStateKey(draft)}
                         idSuffix="-{name}"
+                        hidden={name !== activeName}
                       />
                     </FileDraftProvider>
                   {:else}
@@ -548,6 +556,7 @@
                       firstPane={editorFirstPane}
                       secondPane={editorSecondPane}
                       paneStateKey={mainPaneStateKey}
+                      hidden={name !== activeName}
                     />
                   {/if}
                 </div>

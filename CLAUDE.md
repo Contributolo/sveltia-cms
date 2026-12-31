@@ -67,7 +67,9 @@ Key config: `vite.config.js`, `svelte.config.js` (runes enabled), `jsconfig.json
 
 Build output: `package/dist/sveltia-cms.js` (IIFE), `package/dist/sveltia-cms.mjs` (ESM), full npm package in `package/`.
 
-Chunks: code only some sites need is split into on-demand chunks (`package/dist/chunks/*.js`), listed in `APP_CHUNK_DIRS` in `scripts/vite/chunks.js` with an entry file in `src/lib/chunks/`. `loadChunk()` loads one from next to the CMS script, falling back to UNPKG; dev and npm builds import it directly. Load a chunk through `createChunkModule()` (`src/lib/services/app/chunks.js`) and forward its functions with `createLazyMethods()` (`src/lib/services/api/lazy-module.js`). A module in a chunk’s folders that the main bundle imports stays in main, so keep what main needs (constants, URL helpers, notices) in small leaf modules and import nothing else from the chunk’s folders outside the loader; everything else the chunk imports is shared from main, packages included, unless a package only chunks use is listed in `BUNDLED_PACKAGES`.
+Chunks: code only some sites need is split into on-demand chunks (`package/dist/chunks/*.js`), listed in `APP_CHUNKS` in `scripts/vite/app-chunks.js` with an entry file in `src/lib/chunks/`. `loadChunk()` loads one from next to the CMS script, falling back to UNPKG; dev and npm builds import it directly. Load a chunk through `createChunkModule()` (`src/lib/services/app/chunks.js`) and forward its functions with `createLazyMethods()` (`src/lib/services/api/lazy-module.js`). A chunk owns every module it imports that `main.js` doesn’t reach, whichever folder it’s in; a module several chunks own goes into a file of its own that they share. A module the main bundle imports stays in main, so keep what main needs (constants, URL helpers, notices) in small leaf modules and import nothing else of a chunk outside its loader; everything else the chunk imports is shared from main, packages included, unless a package only chunks use is listed in `BUNDLED_PACKAGES`. The `rich-text-check` chunk is the exception: its entry is the Markdown parser module of Sveltia UI, which `scripts/vite/rich-text-check.js` takes out of the main bundle.
+
+English strings are split the same way, in builds only (`scripts/vite/chunk-strings.js`): a key is left out of the main bundle if a chunk refers to it and main doesn’t, worked out from string and template literals, and each chunk entry registers its own with `registerChunkStrings()` and `en-US.yaml?chunk=<name>`. Messages of configuration errors and warnings are in the `config-messages` chunk, loaded by `checkConfig()` only if there are any. The build (and a unit test) fails if a module could show a raw key. Spell a key out, or start a template with its section: a broad template like ``_(`config_editor.${status}`)`` keeps every key it matches in main.
 
 ## CI
 
@@ -76,8 +78,11 @@ Chunks: code only some sites need is split into on-demand chunks (`package/dist/
 ## Workflow
 
 - Fix a bug a test turns up, and cover it with a test that fails without the fix; don’t work around it in the test. When the fix needs a product decision, pin the current behaviour with a “(known issue)” test (see `e2e/README.md`) and raise it instead.
-- Before running any tests, review the change with `/code-review high --fix` repeatedly until it reports no findings.
-- Also run `/security-review` to check for security issues if the change touches a backend, API client, integration, or any code that handles user input or content.
+- After writing code and before running any tests, refactor it where possible.
+- Then, still before running any tests, review the change with `/code-review high --fix` repeatedly until it reports no findings.
+- Also run `/security-review` with a Fable agent to check for security issues if the change touches a backend, API client, integration, or any code that handles user input or content.
+- If the rounds of code review and/or security review changed the code, refactor it again where possible.
+- Don’t run the full end-to-end suite unless the change calls for it, as CI runs all tests anyway; run the relevant specs instead.
 - Run the end-to-end tests on a port of your own, e.g. `E2E_PORT=4181 pnpm test:e2e`, when another worktree may be running them: the run fails rather than share a busy port.
 - Do not add a `Co-Authored-By` trailer to commit messages.
 - When an issue ID is given, add `Fix #(ISSUE_ID)` to the commit description.
