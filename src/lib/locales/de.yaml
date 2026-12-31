@@ -897,9 +897,9 @@ custom_pages: Seiten
 mobile_promo_title: Sveltia CMS ist jetzt auch mobil verfügbar!
 mobile_promo_button: Ausprobieren
 
-# New language infobar: encouraging users to switch to a newly available language
+# New language infobar: offering users another UI language, such as their browser’s
 # {$locale} is the localized language name, e.g., “French”
-new_language_available: Sveltia CMS ist jetzt auf {$locale} verfügbar!
+new_language_available: Sveltia CMS gibt es auch auf {$locale}.
 change_language: Sprache umstellen
 
 # Live reload infobar: shown when the CMS runs on a page that a framework’s development server (e.g.
@@ -1312,6 +1312,10 @@ readonly_role: Sie haben nur Lesezugriff. Sie können Inhalte und Medien ansehen
 readonly_reference: Der Eintrag ist schreibgeschützt, daher kann der Verweis nicht entfernt werden.
 # {$entries} is a comma-separated list of entries, each shown as “Collection › Entry”
 cannot_rename_referenced_entry: 'Dieser Eintrag kann nicht umbenannt werden, weil die folgenden schreibgeschützten Einträge über seinen aktuellen Namen auf ihn verweisen: {$entries}.'
+# {$entries} is a comma-separated list of entries, each shown as “Collection › Entry”
+cannot_rename_component_referenced_entry: 'Dieser Eintrag kann nicht umbenannt werden, weil die Verweise auf ihn in den folgenden Einträgen nicht automatisch angepasst werden können: {$entries}. Entfernen oder ändern Sie diese Verweise zuerst.'
+# Shown in the deletion dialog for a reference made by an editor component in an entry’s body
+cannot_update_component_reference: Der Verweis in dieser Komponente kann nicht automatisch entfernt werden.
 # {$entries} is a comma-separated list of entries, each shown as “Collection › Entry”
 cannot_move_referenced_asset: 'Dieses Medium kann nicht verschoben oder umbenannt werden, weil die folgenden schreibgeschützten Einträge es verwenden: {$entries}.'
 
@@ -2000,6 +2004,8 @@ enter_template_name: Geben Sie einen Namen für die Vorlage ein.
 template_replace_note: Eine Vorlage mit diesem Namen ist bereits vorhanden. Sie wird ersetzt.
 # Note shown when some files or related entries of the entry can’t be part of the template
 template_assets_note: Dateien, die noch nicht gespeichert sind oder nur zu diesem Eintrag gehören, sowie Verweise auf noch nicht gespeicherte Einträge werden nicht übernommen.
+# Note shown when a change held back by the rich text editor can’t be part of the template
+template_held_note: Dieser Eintrag enthält eine Änderung, die nicht gespeichert wurde, weil sie Code hinzufügen würde. Sie wird nicht übernommen.
 # Toast shown after an entry has been saved as a template
 template_saved: Vorlage gespeichert.
 # Error shown when a template couldn’t be saved
@@ -2253,6 +2259,9 @@ preview_file: Vorschau von {$name}
 # Responsive design mode of the preview pane, which shows the preview at the size of a device.
 # Label of the button that turns the mode on and off
 responsive_design_mode: Bildschirmgrößen testen
+# Fullscreen mode of the preview pane. Labels of the button that turns the mode on and off
+enter_preview_fullscreen: Vollbildmodus aktivieren
+exit_preview_fullscreen: Vollbildmodus beenden
 # Accessible label of the bar of controls above the preview
 preview_size_controls: Steuerung der Vorschaugröße
 # Accessible label of the menu of viewport sizes
@@ -2592,6 +2601,9 @@ validation:
   # Key of a keyed List field item that is a whole number, which doesn’t keep its order in a map
   key_numeric: Der Schlüssel darf keine ganze Zahl sein, sonst verlieren die Elemente ihre Reihenfolge.
 
+  # Change held back by the rich text editor because it would make code run
+  change_held: Dieses Feld enthält eine Änderung, die nicht gespeichert wurde, weil sie Code hinzufügen würde. Näheres steht in der Meldung im Editor.
+
   # Custom field validation error
   invalid_value: Ungültiger Wert.
   unexpected_error: Es ist ein unerwarteter Fehler aufgetreten.
@@ -2695,6 +2707,21 @@ entry_sidebar:
     include_entry: Diesen Eintrag an das KI-Modell weitergeben
     select_model: Modell auswählen
     error: Das KI-Modell konnte nicht antworten.
+    # Web search by the AI model with a search service. {$service} is the service name
+    web_search:
+      # Title of the dialog asking for the API key
+      title: Websuche
+      # Toggle button and its tooltip
+      toggle: Im Web suchen
+      toggle_description: Das KI-Modell im Web suchen lassen. Die Suchbegriffe wählt es selbst, sie können Text aus diesem Eintrag enthalten und werden an {$service} gesendet.
+      # {$query} is what the AI model is searching for
+      searching: Sucht im Web nach „{$query}“…
+      # Heading of the list of web pages found, under an answer
+      sources: Quellen
+      unsupported: Das gewählte KI-Modell kann nicht im Web suchen. Wählen Sie ein anderes Modell oder schalten Sie die Websuche aus.
+      # Description with embedded links
+      # {$homeHref} and {$apiKeyHref} are HTML anchor attributes for the service homepage and API key page
+      description: Registrieren Sie sich bei <a {$homeHref}>{$service}</a> und geben Sie hier <a {$apiKeyHref}>Ihren API-Schlüssel</a> ein, damit das KI-Modell im Web suchen kann. Der Dienst kann jede Suche berechnen.
     # Files attached to a message, which are sent to the AI model along with it
     attachments:
       # aria-label of the list of files
@@ -3381,6 +3408,7 @@ config:
     parse_failed: Die Konfigurationsdatei konnte nicht eingelesen werden.
     parse_failed_invalid_object: Die Konfigurationsdatei ist kein gültiges JavaScript-Objekt.
     parse_failed_unsupported_type: Die Konfigurationsdatei hat keinen gültigen Dateityp. Unterstützt werden nur YAML, TOML und JSON.
+    details_unavailable: Die Konfiguration enthält Fehler, die Einzelheiten konnten aber nicht geladen werden. Prüfen Sie Ihre Verbindung und laden Sie die Seite neu.
     no_collection: Es sind keine Sammlungen definiert.
     # Don’t localize `hide`
     no_visible_collection: Mindestens eine Sammlung muss sichtbar sein. Prüfen Sie die Option `hide`.
@@ -3703,6 +3731,14 @@ config:
     list_field_map_key_conditional: Die Option `map_key_field` des Listen-Feldes verweist auf `{$name}`. Dieses Unterfeld darf aber nicht ausgeblendet werden, da jedes Element einen Schlüssel braucht. Entfernen Sie seine Option `condition`.
     # {$name} is the subfield name; Don’t localize `map_key_field`, `i18n: false` and `i18n: duplicate`
     list_field_map_key_not_localized: 'Die Option `map_key_field` des Listen-Feldes verweist auf `{$name}`, das Unterfeld darf aber nicht `i18n: false` haben, da die Elemente in jeder Sprache einen Schlüssel brauchen. Verwenden Sie `i18n: duplicate` oder entfernen Sie die Option.'
+    # Don’t localize `sort_by` and `field`
+    list_field_sort_by_no_field: Die Option `sort_by` des Listen-Feldes braucht die Eigenschaft `field`, die das Unterfeld nennt, nach dem die Elemente sortiert werden.
+    # Don’t localize `sort_by`, `field`, `fields` and `types`
+    list_field_sort_by_field_not_allowed: Die Option `sort_by` des Listen-Feldes darf die Eigenschaft `field` nicht haben, da eine Liste ohne die Option `fields` oder `types` nach ihren Elementen sortiert wird.
+    # {$name} is the subfield name, and {$widget} is its field type; Don’t localize `sort_by`
+    list_field_sort_by_invalid_type: Die Option `sort_by` des Listen-Feldes verweist auf `{$name}`, die Werte eines `{$widget}`-Feldes lassen sich aber nicht sortieren.
+    # {$name} is the subfield name; Don’t localize `sort_by` and `multiple`
+    list_field_sort_by_multiple: Die Option `sort_by` des Listen-Feldes verweist auf `{$name}`, die Werte eines Feldes mit der Option `multiple` lassen sich aber nicht sortieren.
     # Don’t localize `i18n`, `duplicate_if_empty`, `multiple` and `true`
     duplicate_if_empty_multiple: 'Die Option `i18n: duplicate_if_empty` wird für ein Feld mit der Option `multiple` nicht unterstützt, daher verhält sich das Feld wie eines mit `i18n: true`.'
     # Don’t localize `default` and `multiple`
@@ -3874,6 +3910,8 @@ config:
     localize_format_without_i18n: Die Option `localize_format` ist `true`, für die Sammlung ist i18n aber nicht aktiviert, daher wird der Wert auf Englisch geschrieben. Setzen Sie die Option stattdessen auf einen Sprachcode wie `de`.
     # {$locale} is the locale code from the configuration; Don’t localize `localize_format`
     localize_format_unsupported_locale: Die Option `localize_format` ist auf `{$locale}` gesetzt, das keine unterstützte Sprache ist, daher wird der Wert auf Englisch geschrieben.
+    # {$locale} is the locale code from the configuration; Don’t localize `locale`
+    unsupported_ui_locale: Die Option `locale` ist auf `{$locale}` gesetzt, das keine unterstützte Sprache der Oberfläche ist. Stattdessen wird die Sprache des Browsers verwendet.
     # Don’t localize `preview_path`
     preview_path_no_date_field: Die Option `preview_path` verwendet Datums- und Zeit-Tags, die Sammlung hat aber kein DateTime-Feld, aus dem sie gelesen werden könnten. Der Vorschau-Link wird daher nicht angezeigt.
     # {$name} is the field name from the configuration; Don’t localize `preview_path_date_field`
@@ -4770,6 +4808,15 @@ prefs:
     # {$service} is the AI service name
     field_label: '{$service}-API-Schlüssel'
 
+    # Services the AI Assistant searches the web with
+    web_search:
+      api_keys:
+        title: API-Schlüssel für Websuchdienste
+        description: API-Schlüssel für die Dienste verwalten, mit denen der KI-Assistent im Web sucht.
+      # API key input label, e.g., “Firecrawl API Key”
+      # {$service} is the search service name
+      field_label: '{$service}-API-Schlüssel'
+
     # Section to add models of the user’s own, such as one served by Ollama on their computer
     custom_models:
       title: Eigene Modelle
@@ -4799,6 +4846,7 @@ prefs:
       model_url: Endpunkt-URL (optional)
       vision: Akzeptiert Bilder
       thinking: Denkt vor der Antwort nach
+      max_input_tokens: Maximale Eingabe-Tokens
       max_output_tokens: Maximale Ausgabe-Tokens
       error:
         missing_name: Geben Sie einen Namen für den Anbieter ein.
